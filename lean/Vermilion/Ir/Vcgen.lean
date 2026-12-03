@@ -146,7 +146,8 @@ partial def Expr.needsDecidableEvidence
   | .binary _ lhs rhs =>
     lhs.needsDecidableEvidence propVariables ||
       rhs.needsDecidableEvidence propVariables
-  | .not value => value.needsDecidableEvidence propVariables
+  | .not value | .intToReal value | .realToInt value =>
+    value.needsDecidableEvidence propVariables
   | .urange _ value | .srange _ value | .natClip value | .sclip _ value
   | .seqLen value
   | .seqToMultiset value | .fieldOf _ _ _ value | .isVariant _ _ value =>
@@ -404,7 +405,7 @@ partial def Expr.collectChoose : Expr → Array (Binder × Expr)
   | .callFn callee args =>
     args.foldl (fun acc arg => acc ++ arg.collectChoose) callee.collectChoose
   | .binary _ lhs rhs => lhs.collectChoose ++ rhs.collectChoose
-  | .not e => e.collectChoose
+  | .not e | .intToReal e | .realToInt e => e.collectChoose
   | .ite c t f => c.collectChoose ++ t.collectChoose ++ f.collectChoose
   | .urange _ e | .srange _ e | .natClip e | .sclip _ e => e.collectChoose
   | .seqLen e | .seqToMultiset e => e.collectChoose

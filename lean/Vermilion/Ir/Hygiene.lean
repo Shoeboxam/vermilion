@@ -29,6 +29,8 @@ binders are left as they are. -/
 def Expr.mapChildren (f : Expr → Expr) : Expr → Expr
   | .binary op lhs rhs => .binary op (f lhs) (f rhs)
   | .not e => .not (f e)
+  | .intToReal e => .intToReal (f e)
+  | .realToInt e => .realToInt (f e)
   | .ite c t e => .ite (f c) (f t) (f e)
   | .urange bits e => .urange bits (f e)
   | .srange bits e => .srange bits (f e)
@@ -59,7 +61,8 @@ def Expr.mapChildren (f : Expr → Expr) : Expr → Expr
 /-- Fold `f` over every immediate subexpression (trigger groups included). -/
 def Expr.foldChildren {α : Type} (f : α → Expr → α) (init : α) : Expr → α
   | .binary _ lhs rhs => f (f init lhs) rhs
-  | .not e | .urange _ e | .srange _ e | .natClip e | .sclip _ e => f init e
+  | .not e | .intToReal e | .realToInt e
+  | .urange _ e | .srange _ e | .natClip e | .sclip _ e => f init e
   | .ite c t e => f (f (f init c) t) e
   | .seqLen s | .seqToMultiset s => f init s
   | .seqPush a b | .seqIndex a b | .seqAdd a b | .seqNew a b => f (f init a) b

@@ -447,11 +447,22 @@ These examples exercise the M2–M4 feature slices. The
 ./examples/m4-nonlinear/run.sh     # nonlinear arithmetic rung (M4)
 ./examples/m4-beyond-verus/run.sh  # true + automatic here; stock Verus rejects
 ./examples/m4-compute/run.sh       # by (compute) ground evaluation (M4)
+./examples/native-reals/run.sh     # exact reals, casts/floor, Mathlib twin proofs
 ./case-studies/imo-1988-6/run.sh   # isolated by (nonlinear_arith) queries
 ./case-studies/power-of-2/run.sh   # shifts, recursion, exact machine clips
 ```
 
 The last two are unchanged pinned-Verus programs rather than feature demos.
+The native-reals example uses raw Verus `real` specifications, with exact
+rationals rather than native floats. Its persistent
+`examples/native-reals/proofs/native_reals/floor_enclosure.lean` proves a
+Rust postcondition using Mathlib's `Int.floor_le` and `Int.lt_floor_add_one`;
+`floor_consumer` calls the proved Rust function and uses its contract
+modularly. The runner kernel-checks those twins with `--manual-proofs` and
+then separately confirms that false real inequalities and a claimed value
+for division by zero fail. Both emission modes preserve these proofs. See
+[the example README](../examples/native-reals/README.md) for exact commands
+and the scope of the real-number interpretation.
 Nonlinear assertion blocks are checked in an isolated context containing only
 type facts and their explicit local requirements/body; they cannot use the
 outer assumption of the very conclusion they are proving. Machine arithmetic

@@ -48,6 +48,8 @@ def FunctionId.qualified (id : FunctionId) : String :=
 /-- Binder types of the current fragment. -/
 inductive Ty where
   | int
+  /-- Mathematical real numbers (Mathlib `Real`), never IEEE floating point. -/
+  | real
   | prop
   /-- vstd `Seq<T>`, embedded as `Vermilion.Seq`. -/
   | seq (elem : Ty)
@@ -71,6 +73,7 @@ inductive Ty where
 
 partial def Ty.render : Ty → String
   | .int => "Int"
+  | .real => "_root_.Real"
   | .prop => "Prop"
   | .seq elem => s!"(Vermilion.Seq {elem.render})"
   | .set elem => s!"(Vermilion.Set {elem.render})"
@@ -84,9 +87,20 @@ partial def Ty.render : Ty → String
   | .fn params ret =>
     "(" ++ String.intercalate " → " (params.toList.map Ty.render ++ [ret.render]) ++ ")"
 
+/-- Real operations have noncomputable Mathlib instances, including comparison
+and conditionals. Mark definitions whose signatures mention them explicitly. -/
+partial def Ty.hasReal : Ty → Bool
+  | .real => true
+  | .seq elem | .set elem | .multiset elem => elem.hasReal
+  | .map key value => key.hasReal || value.hasReal
+  | .data _ args => args.any Ty.hasReal
+  | .fn params ret => params.any Ty.hasReal || ret.hasReal
+  | _ => false
+
 inductive BinOp where
   | add | sub | mul
   | ediv | emod
+  | realAdd | realSub | realMul | realDiv
   | lt | le | gt | ge
   | eq | ne
   | iff | niff
@@ -128,6 +142,11 @@ structure Binder where
 inductive Expr where
   | var (name : String)
   | int (value : Int)
+  /-- Exact rational real literal; the decoder enforces denominator > 0. -/
+  | realLit (numerator : Int) (denominator : Nat)
+  | intToReal (e : Expr)
+  /-- Mathematical floor, returning Int. -/
+  | realToInt (e : Expr)
   /-- A string literal (`&str` constant): `Vermilion.StrSlice.mk "…"`.
   Opaque data — no string operations are lowered. -/
   | strLit (value : String)
@@ -135,8 +154,7 @@ inductive Expr where
   | ff
   | binary (op : BinOp) (lhs rhs : Expr)
   | not (e : Expr)
-  /-- Pure `Int`-valued conditional over a `Prop` condition
-  (`Vermilion.iteP`). -/
+  /-- Pure value conditional over a `Prop` condition (`Vermilion.iteP`). -/
   | ite (cond thenValue elseValue : Expr)
   /-- `Vermilion.inUnsignedRange bits e` -/
   | urange (bits : Nat) (e : Expr)

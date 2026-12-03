@@ -2,7 +2,7 @@
 //! `FunctionView` contract.
 //!
 //! The straight-line fragment covers machine and mathematical integers,
-//! booleans, SSA lets, assertions, assumptions, calls with contracts, and
+//! mathematical reals, booleans, SSA lets, assertions, assumptions, calls with contracts, and
 //! (possibly early) returns. Unsupported nodes fail closed with an explicit
 //! message. Expressions are lowered to structured trees; the Lean library
 //! `Vermilion.Ir` owns all rendering (see `docs/ir.md`).
@@ -136,6 +136,7 @@ fn binder_type(ctx: ExpCtx<'_>, typ: &Typ) -> Result<Ty, String> {
     let typ = resolve_typ(ctx, typ);
     match undecorate(&typ) {
         TypX::Int(_) => Ok(Ty::Int),
+        TypX::Real => Ok(Ty::Real),
         TypX::Bool => Ok(Ty::Prop),
         TypX::TypParam(name) => Ok(Ty::Var(name.to_string())),
         // A fixed-size array `[T; N]` is modeled by its `Seq<T>` view,
@@ -922,7 +923,7 @@ fn typ_mentions_param(typ: &Typ, name: &vir::ast::Ident) -> bool {
         }
         TypX::Decorate(_, _, inner) => typ_mentions_param(inner, name),
         TypX::MutRef(inner) => typ_mentions_param(inner, name),
-        TypX::Int(_) | TypX::Bool | TypX::ConstInt(_) | TypX::ConstBool(_) => false,
+        TypX::Int(_) | TypX::Real | TypX::Bool | TypX::ConstInt(_) | TypX::ConstBool(_) => false,
         _ => true,
     }
 }
@@ -1056,7 +1057,7 @@ fn ext_eq_is_plain_eq(
 ) -> bool {
     let typ = resolve_typ(ctx, typ);
     match undecorate(&typ) {
-        TypX::Int(_) | TypX::Bool => true,
+        TypX::Int(_) | TypX::Real | TypX::Bool => true,
         TypX::TypParam(_) => false,
         TypX::SpecFn(..) => false,
         TypX::MutRef(inner) => ext_eq_is_plain_eq(ctx, inner, visited),
@@ -1478,7 +1479,7 @@ fn annotate_span(error: String, raw: &vir::messages::Span) -> String {
 fn reserve_expr_names(expr: &Expr, taken: &mut std::collections::HashSet<String>) {
     match expr {
         Expr::Var(name) => { taken.insert(name.clone()); }
-        Expr::Int(_) | Expr::StrLit(_) | Expr::True | Expr::False
+        Expr::Int(_) | Expr::Real(_, _) | Expr::StrLit(_) | Expr::True | Expr::False
         | Expr::SeqEmpty(_) | Expr::SetEmpty(_) | Expr::MapEmpty(_, _)
         | Expr::MultisetEmpty(_) => {}
         Expr::Binary(_, a, b) | Expr::SeqPush(a, b) | Expr::SeqIndex(a, b)
@@ -1487,7 +1488,8 @@ fn reserve_expr_names(expr: &Expr, taken: &mut std::collections::HashSet<String>
             reserve_expr_names(a, taken);
             reserve_expr_names(b, taken);
         }
-        Expr::Not(a) | Expr::URange(_, a) | Expr::SRange(_, a)
+        Expr::Not(a) | Expr::IntToReal(a) | Expr::RealToInt(a)
+        | Expr::URange(_, a) | Expr::SRange(_, a)
         | Expr::NatClip(a) | Expr::SignedClip(_, a) | Expr::SeqLen(a)
         | Expr::SeqToMultiset(a) | Expr::FieldOf(_, _, _, a)
         | Expr::IsVariant(_, _, a) => reserve_expr_names(a, taken),
@@ -1826,6 +1828,44 @@ fn lower_clip(range: &IntRange, operand: Expr) -> Result<Expr, String> {
     }
 }
 
+/// Parse the frontend's decimal representation without passing through an IEEE float.
+fn lower_real_literal(value: &str) -> Result<Expr, String> {
+    let (whole, fraction) = value.split_once('.').ok_or_else(|| {
+        format!("malformed SST real literal {value:?}: expected digits.digits")
+    })?;
+    if whole.is_empty() || fraction.is_empty()
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("malformed SST real literal {value:?}: expected digits.digits"));
+    }
+    let numerator: BigInt = format!("{whole}{fraction}").parse()
+        .map_err(|_| format!("malformed SST real literal {value:?}"))?;
+    let exponent: u32 = fraction.len().try_into()
+        .map_err(|_| "SST real literal is too long".to_owned())?;
+    let denominator = BigInt::from(10u8).pow(exponent);
+    Ok(Expr::Real(numerator.to_string(), denominator.to_string()))
+}
+
+#[cfg(test)]
+mod real_literal_tests {
+    use super::*;
+
+    #[test]
+    fn decimal_literals_are_exact() {
+        assert_eq!(lower_real_literal("0.1").unwrap(), Expr::Real("1".into(), "10".into()));
+        assert_eq!(lower_real_literal("001.020").unwrap(), Expr::Real("1020".into(), "1000".into()));
+        assert_eq!(lower_real_literal("9007199254740993.1").unwrap(),
+            Expr::Real("90071992547409931".into(), "10".into()));
+    }
+
+    #[test]
+    fn malformed_decimal_literals_fail_closed() {
+        for value in ["", "1", ".1", "1.", "1.2.3", "1e2", "-1.0", "NaN", "1.0real"] {
+            assert!(lower_real_literal(value).is_err(), "accepted {value:?}");
+        }
+    }
+}
+
 fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String> {
     match &exp.x {
         ExpX::Var(ident) | ExpX::VarLoc(ident) => {
@@ -1865,6 +1905,7 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
             }
         }
         ExpX::Const(Constant::Int(value)) => Ok(Expr::Int(value.to_string())),
+        ExpX::Const(Constant::Real(value)) => lower_real_literal(value),
         // Boolean expressions live in Prop.
         ExpX::Const(Constant::Bool(true)) => Ok(Expr::True),
         ExpX::Const(Constant::Bool(false)) => Ok(Expr::False),
@@ -1890,6 +1931,10 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
                 BinaryOp::Arith(ArithOp::Mul(_)) => BinOp::Mul,
                 BinaryOp::Arith(ArithOp::EuclideanDiv(_)) => BinOp::EDiv,
                 BinaryOp::Arith(ArithOp::EuclideanMod(_)) => BinOp::EMod,
+                BinaryOp::RealArith(vir::ast::RealArithOp::Add) => BinOp::RealAdd,
+                BinaryOp::RealArith(vir::ast::RealArithOp::Sub) => BinOp::RealSub,
+                BinaryOp::RealArith(vir::ast::RealArithOp::Mul) => BinOp::RealMul,
+                BinaryOp::RealArith(vir::ast::RealArithOp::Div) => BinOp::RealDiv,
                 // Spec-level array indexing: the array IS its Seq view.
                 BinaryOp::Index(..) => return Ok(Expr::SeqIndex(Box::new(lhs), Box::new(rhs))),
                 // Machine bit operations: width and signedness from the
@@ -1963,6 +2008,12 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
                 TypX::TypParam(name) => Ok(Expr::Var(name.to_string())),
                 other => Err(format!("unsupported const-generic value of type {other:?}")),
             }
+        }
+        ExpX::Unary(UnaryOp::IntToReal, operand) => {
+            Ok(Expr::IntToReal(Box::new(lower_exp(ctx, env, operand)?)))
+        }
+        ExpX::Unary(UnaryOp::RealToInt, operand) => {
+            Ok(Expr::RealToInt(Box::new(lower_exp(ctx, env, operand)?)))
         }
         ExpX::Unary(UnaryOp::Not, operand) => {
             Ok(Expr::Not(Box::new(lower_exp(ctx, env, operand)?)))
@@ -3355,6 +3406,7 @@ fn expr_size_capped(expr: &Expr, cap: i64) -> i64 {
         match e {
             Expr::Var(_)
             | Expr::Int(_)
+            | Expr::Real(_, _)
             | Expr::StrLit(_)
             | Expr::True
             | Expr::False
@@ -3363,6 +3415,8 @@ fn expr_size_capped(expr: &Expr, cap: i64) -> i64 {
             | Expr::MapEmpty(_, _)
             | Expr::MultisetEmpty(_) => {}
             Expr::Not(a)
+            | Expr::IntToReal(a)
+            | Expr::RealToInt(a)
             | Expr::URange(_, a)
             | Expr::SRange(_, a)
             | Expr::NatClip(a)

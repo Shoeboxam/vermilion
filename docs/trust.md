@@ -124,6 +124,21 @@ Lean obligations and proof twins pass without `sorry`.
   divisor zero** (an arbitrary, unconstrained value — mirroring SMT's
   underspecification, so nothing can be proved about `x / 0` on either
   side).
+- Mathematical Verus `real` embeds as Mathlib `Real`, not IEEE floating
+  point and not the integer embedding. Decimal constants are parsed into exact
+  arbitrary-precision rationals; integer casts are exact and `.floor()` is
+  mathematical floor, including negative values. Verus/SMT real division is
+  underspecified at zero: `Vermilion.realDiv` uses Mathlib `/` only away from
+  zero, otherwise the opaque `realDivZero : Real → Real`. This semantic
+  primitive has the same status as integer `divZero`, not a theorem about the
+  result; no equation can discharge a zero-divisor obligation. In particular
+  Mathlib's totalized `div_zero` does not apply. Real arithmetic, comparison
+  instances, and the `FloorRing Real` instance make affected spec definitions
+  explicitly noncomputable; they add no new proof axioms or integer bounds.
+  Guards: `examples/native-reals` checks exact decimals beyond IEEE's exact
+  integer range, nonlinear and quantified contracts, positive/negative floor,
+  an interactive Mathlib floor enclosure consumed through a Rust call, and
+  separately rejects a false real postcondition and `1 / 0 = 0`.
 - Spec conditionals over values use `iteP`, which takes explicit
   `[Decidable guard]` evidence; `Seq` is a Lean `List`, `Set` a `Finset`,
   `Multiset` a Mathlib `Multiset` — all with

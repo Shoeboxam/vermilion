@@ -48,6 +48,7 @@ def decodeFunctionId (sexp : Sexp) : Decode FunctionId := do
 
 partial def decodeTy : Sexp → Decode Ty
   | .sym "Int" _ => .ok .int
+  | .sym "Real" _ => .ok .real
   | .sym "Prop" _ => .ok .prop
   | .sym "str" _ => .ok .strSlice
   | list@(.list items _) => do
@@ -97,6 +98,10 @@ def binOp? : String → Option BinOp
   | "mul" => some .mul
   | "ediv" => some .ediv
   | "emod" => some .emod
+  | "realadd" => some .realAdd
+  | "realsub" => some .realSub
+  | "realmul" => some .realMul
+  | "realdiv" => some .realDiv
   | "lt" => some .lt
   | "le" => some .le
   | "gt" => some .gt
@@ -132,6 +137,15 @@ partial def decodeExpr (sexp : Sexp) : Decode Expr := do
       match args[0]! with
       | .int v _ => return .int v
       | other => fail other "expected an integer literal"
+    | "real", 2 =>
+      let numerator ← match args[0]! with
+        | .int v _ => pure v
+        | other => fail other "expected an integer real numerator"
+      let denominator ← expectNat args[1]!
+      if denominator == 0 then fail sexp "real literal denominator must be strictly positive"
+      else return .realLit numerator denominator
+    | "int-to-real", 1 => return .intToReal (← decodeExpr args[0]!)
+    | "real-to-int", 1 => return .realToInt (← decodeExpr args[0]!)
     | "not", 1 => return .not (← decodeExpr args[0]!)
     | "ite", 3 =>
       return .ite (← decodeExpr args[0]!) (← decodeExpr args[1]!)

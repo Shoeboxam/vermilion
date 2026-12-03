@@ -32,6 +32,12 @@ and case-study reports before generalizing them to a whole crate.
   (assert `requires` / assume `ensures`), early returns —
   [examples/m1-pipeline](../examples/m1-pipeline/README.md),
   [examples/m1-widening](../examples/m1-widening/README.md);
+- mathematical `real`: exact decimals, real arithmetic (division distinct
+  from integer division and opaque at zero), comparisons, quantification,
+  real-valued spec definitions, exact integer casts and mathematical floor —
+  [examples/native-reals](../examples/native-reals/README.md). The example
+  includes handwritten Mathlib proofs and a Rust caller consuming the proved
+  contract. This is not executable IEEE 754 support;
 - `if`/`else` with SSA joins and spec-level `ite` —
   [examples/m2-branches](../examples/m2-branches/README.md);
 - Lean class dictionaries required by theorem rendering are first-class

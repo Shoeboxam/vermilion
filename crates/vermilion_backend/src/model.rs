@@ -8,6 +8,8 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
     Int,
+    /// Mathematical real numbers, embedded as Mathlib `Real` (never IEEE floats).
+    Real,
     Prop,
     /// vstd `Seq<T>`, embedded as `Vermilion.Seq`.
     Seq(Box<Ty>),
@@ -35,6 +37,7 @@ impl Ty {
     pub fn ir_form(&self) -> String {
         match self {
             Self::Int => "Int".to_owned(),
+            Self::Real => "Real".to_owned(),
             Self::Prop => "Prop".to_owned(),
             Self::Seq(elem) => format!("(seq {})", elem.ir_form()),
             Self::Set(elem) => format!("(set {})", elem.ir_form()),
@@ -98,13 +101,18 @@ pub enum BinOp {
     EDiv,
     /// Euclidean remainder, coupled to `EDiv`.
     EMod,
+    RealAdd,
+    RealSub,
+    RealMul,
+    /// Mathematical real division, underspecified at zero (distinct from EDiv).
+    RealDiv,
     Lt,
     Le,
     Gt,
     Ge,
-    /// Integer equality.
+    /// Value equality (including Int and Real).
     Eq,
-    /// Integer disequality.
+    /// Value disequality.
     Ne,
     /// Propositional (Verus `bool`) equality.
     Iff,
@@ -123,6 +131,10 @@ impl BinOp {
             Self::Mul => "mul",
             Self::EDiv => "ediv",
             Self::EMod => "emod",
+            Self::RealAdd => "realadd",
+            Self::RealSub => "realsub",
+            Self::RealMul => "realmul",
+            Self::RealDiv => "realdiv",
             Self::Lt => "lt",
             Self::Le => "le",
             Self::Gt => "gt",
@@ -204,6 +216,12 @@ pub enum Expr {
     Var(String),
     /// Arbitrary-precision integer literal, decimal digits with optional sign.
     Int(String),
+    /// Exact rational real literal: integer numerator and strictly positive denominator.
+    Real(String, String),
+    /// Exact integer cast to mathematical real.
+    IntToReal(Box<Expr>),
+    /// Mathematical floor, returning Int (not truncation toward zero).
+    RealToInt(Box<Expr>),
     /// A string literal (`&str` constant), embedded as
     /// `Vermilion.StrSlice.mk "…"`. Opaque data: no string operations are
     /// lowered, so literals only flow through contract-free calls.
@@ -212,9 +230,8 @@ pub enum Expr {
     False,
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
-    /// Pure conditional over a `Prop` condition (`Vermilion.iteP`). Both
-    /// arms are `Int`-valued; `Prop`-valued conditionals are lowered to
-    /// implications instead.
+    /// Pure value conditional over a `Prop` condition (`Vermilion.iteP`).
+    /// `Prop`-valued conditionals are lowered to implications instead.
     Ite(Box<Expr>, Box<Expr>, Box<Expr>),
     /// `Vermilion.inUnsignedRange bits e`
     URange(u32, Box<Expr>),

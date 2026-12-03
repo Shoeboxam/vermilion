@@ -4,6 +4,8 @@ import Vermilion.Vstd.Set
 import Vermilion.Vstd.Map
 import Vermilion.Vstd.Multiset
 import Vermilion.Vstd.Wrapping
+import Mathlib.Data.Real.Basic
+import Mathlib.Algebra.Order.Archimedean.Real.Basic
 
 /-! # Vermilion prelude
 
@@ -21,6 +23,18 @@ namespace Vermilion
 
 /-- An opaque value used to preserve Verus's underspecified division by zero. -/
 opaque divZero : Int → Int
+
+/-- Verus/SMT real division is unspecified at zero, unlike Mathlib's totalized `/`.
+This primitive specifies no equation and is never a proof assumption. -/
+opaque realDivZero : Real → Real
+
+/-- Mathematical real division, preserving Verus's underspecified zero divisor. -/
+noncomputable def realDiv (x y : Real) : Real :=
+  if y = 0 then realDivZero x else x / y
+
+@[simp] theorem realDiv_of_ne_zero (x : Real) {y : Real} (h : y ≠ 0) :
+    realDiv x y = x / y := by
+  simp [realDiv, h]
 
 /-- Euclidean integer division, deliberately opaque when the divisor is zero. -/
 noncomputable def ediv (x y : Int) : Int :=

@@ -576,6 +576,27 @@ break/continue — Verus assumes nothing after a broken-out non-isolated
 loop, so this rule's exit facts (at-exit invariants + ¬cond) would be
 too strong for such exits.
 
+## Mathematical real expressions
+
+Mathematical `real` uses Mathlib `Real` binders, exact rational literals,
+`realadd`/`realsub`/`realmul`, exact integer casts, and mathematical floor.
+`realdiv` denotes `Vermilion.realDiv`, which reduces to field division only
+under a proved nonzero-divisor condition and remains opaque at zero. It never
+uses the integer `ediv` rule. Real expressions add no integer-range guards or
+extra hypotheses; the rules above and the shape of each sequent are unchanged.
+Every expression post-pass, including `(CHOOSE)` and `(HYGIENE)`, traverses
+both cast nodes normally. Real comparisons have Mathlib decision instances;
+no new typeclass-evidence producer is introduced.
+
+Spec-function definitions whose signature mentions reals, or whose bodies use
+real literals/casts/arithmetic, are explicitly `noncomputable` (transitively
+through calls). This includes spec conditionals on real comparisons, whose
+Mathlib order instances are noncomputable, and `Int.floor` using the Mathlib
+`FloorRing Real` instance. The kernel still checks ordinary definitions and
+proofs; no defining equation for division by zero or additional proof axiom is
+assumed. Native real support changes expression interpretation/rendering, not
+any statement transition, visibility rule, or theorem telescope.
+
 ## Program level
 
 For a function `f = ⟨id, Θ, params, requires, body⟩` and the file's spec-fn
@@ -657,6 +678,12 @@ ordinary Lean function applications. The soundness obligation is exactly that
 they stay unknown: `c114_uninterp_specfn_unknown_fail` in the differential
 corpus guards that an opaque predicate at an unconstrained argument is *not*
 provable, agreeing with Verus.
+
+Real-containing datatype detection for spec-definition compilation is
+transitive through declared fields, containers and type arguments. It is not
+limited to explicit `Real` arguments: a monomorphic record with real fields
+can require noncomputable comparison even when the spec function returns
+`Int`. This changes compilation markers only, not the VC sequent or rules.
 
 ## Spec-function visibility and the unfold set
 

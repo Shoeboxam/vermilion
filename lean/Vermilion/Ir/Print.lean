@@ -18,6 +18,9 @@ private def BinOp.leanSymbol : BinOp → Option String
   | .add => some "+"
   | .sub => some "-"
   | .mul => some "*"
+  | .realAdd => some "+"
+  | .realSub => some "-"
+  | .realMul => some "*"
   | .lt => some "<"
   | .le => some "≤"
   | .gt => some ">"
@@ -28,7 +31,7 @@ private def BinOp.leanSymbol : BinOp → Option String
   | .and => some "∧"
   | .or => some "∨"
   | .implies => some "→"
-  | .ediv | .emod | .niff => none
+  | .ediv | .emod | .realDiv | .niff => none
 
 mutual
 
@@ -40,6 +43,10 @@ the branch hypothesis for the termination goals. -/
 partial def Expr.renderD (dite : Bool) : Expr → String
   | .var name => leanSegment name
   | .int value => if value < 0 then s!"({value})" else s!"{value}"
+  | .realLit numerator denominator =>
+    s!"(({numerator} : _root_.Real) / ({denominator} : _root_.Real))"
+  | .intToReal e => s!"(({e.renderD dite} : _root_.Int) : _root_.Real)"
+  | .realToInt e => s!"_root_.Int.floor {e.renderAtomD dite}"
   | .tt => "True"
   | .ff => "False"
   -- A nonzero literal divisor renders as native `/`/`%`: `Vermilion.ediv`
@@ -57,6 +64,8 @@ partial def Expr.renderD (dite : Bool) : Expr → String
     s!"(Vermilion.ediv {lhs.renderAtomD dite} {rhs.renderAtomD dite})"
   | .binary .emod lhs rhs =>
     s!"(Vermilion.emod {lhs.renderAtomD dite} {rhs.renderAtomD dite})"
+  | .binary .realDiv lhs rhs =>
+    s!"(_root_.Vermilion.realDiv {lhs.renderAtomD dite} {rhs.renderAtomD dite})"
   | .binary .niff lhs rhs =>
     s!"({lhs.renderD dite} ↔ ¬ {rhs.renderD dite})"
   | .binary op lhs rhs =>
@@ -153,7 +162,8 @@ else {elseValue.renderD dite})"
 already self-delimiting. -/
 partial def Expr.renderAtomD (dite : Bool) (e : Expr) : String :=
   match e with
-  | .var _ | .tt | .ff => e.renderD dite
+  | .var _ | .tt | .ff | .realLit .. | .intToReal _ => e.renderD dite
+  | .realToInt _ => s!"({e.renderD dite})"
   | .strLit _ => s!"({e.renderD dite})"
   | .seqEmpty _ | .setEmpty _ | .mapEmpty .. | .multisetEmpty _ => e.renderD dite
   | .int value => if value < 0 then e.renderD dite else s!"{value}"
@@ -187,7 +197,7 @@ def Expr.renderAtom (e : Expr) : String := e.renderAtomD false
 outermost parentheses on binary forms, matching the M1 output style. -/
 def Expr.renderTop (e : Expr) : String :=
   match e with
-  | .binary .ediv .. | .binary .emod .. => e.render
+  | .binary .ediv .. | .binary .emod .. | .binary .realDiv .. => e.render
   | .binary .niff lhs rhs => s!"{lhs.render} ↔ ¬ {rhs.render}"
   | .binary op lhs rhs =>
     let symbol := (BinOp.leanSymbol op).getD "?"
@@ -204,9 +214,11 @@ the opaque-at-zero `Vermilion.ediv`/`emod`. `iteP` is computable (it takes
 the condition's `Decidable` instance) and nonzero-literal division renders
 to native `/`/`%`, so neither forces it. -/
 partial def Expr.needsClassical : Expr → Bool
-  | .binary .ediv _ (.int v) => v == 0
-  | .binary .emod _ (.int v) => v == 0
-  | .binary .ediv _ _ | .binary .emod _ _ => true
+  | .binary .ediv lhs (.int v) => v == 0 || lhs.needsClassical
+  | .binary .emod lhs (.int v) => v == 0 || lhs.needsClassical
+  | .binary .ediv _ _ | .binary .emod _ _ | .binary .realDiv _ _ => true
+  | .realLit .. | .intToReal _ | .realToInt _
+  | .binary .realAdd _ _ | .binary .realSub _ _ | .binary .realMul _ _ => true
   | .ite c t f => c.needsClassical || t.needsClassical || f.needsClassical
   | .binary _ lhs rhs => lhs.needsClassical || rhs.needsClassical
   | .not e => e.needsClassical
@@ -238,7 +250,7 @@ partial def Expr.applies : Expr → Array String
   | .callFn callee args =>
     args.foldl (fun acc arg => acc ++ arg.applies) callee.applies
   | .binary _ lhs rhs => lhs.applies ++ rhs.applies
-  | .not e => e.applies
+  | .not e | .intToReal e | .realToInt e => e.applies
   | .ite c t f => c.applies ++ t.applies ++ f.applies
   | .urange _ e | .srange _ e | .natClip e | .sclip _ e => e.applies
   | .seqLen e | .seqToMultiset e => e.applies
@@ -278,7 +290,7 @@ partial def Expr.dataRefs : Expr → Array String
   | .callFn callee args =>
     args.foldl (fun acc arg => acc ++ arg.dataRefs) callee.dataRefs
   | .binary _ lhs rhs => lhs.dataRefs ++ rhs.dataRefs
-  | .not e => e.dataRefs
+  | .not e | .intToReal e | .realToInt e => e.dataRefs
   | .ite c t f => c.dataRefs ++ t.dataRefs ++ f.dataRefs
   | .urange _ e | .srange _ e | .natClip e | .sclip _ e => e.dataRefs
   | .seqLen e | .seqToMultiset e => e.dataRefs
@@ -309,7 +321,7 @@ partial def Expr.collectTriggers : Expr → Array (Array (Array Expr))
   | .callFn callee args =>
     args.foldl (fun acc arg => acc ++ arg.collectTriggers) callee.collectTriggers
   | .binary _ lhs rhs => lhs.collectTriggers ++ rhs.collectTriggers
-  | .not e => e.collectTriggers
+  | .not e | .intToReal e | .realToInt e => e.collectTriggers
   | .ite c t f => c.collectTriggers ++ t.collectTriggers ++ f.collectTriggers
   | .urange _ e | .srange _ e | .natClip e | .sclip _ e => e.collectTriggers
   | .seqLen e | .seqToMultiset e => e.collectTriggers

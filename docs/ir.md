@@ -107,7 +107,7 @@ typs      ::= (typs (STRING type)*)                    ; explicit named type-
                                                        ; `Ok(())`'s error type),
                                                        ; rendered as Lean named
                                                        ; arguments `(T := τ)`
-type      ::= Int | Prop | (seq type)                      ; M2
+type      ::= Int | Real | Prop | (seq type)                      ; M2
             | (set type) | (map type type)                 ; M2
             | (multiset type)                              ; M2
             | (data id type*)                              ; M3, type args
@@ -148,6 +148,10 @@ phase     ::= entry | preserve | break                     ; M2
 
 expr      ::= (var STRING)
             | (int INT)
+            | (real INT INT)                                    ; exact rational,
+                                                                 ; denominator > 0
+            | (int-to-real expr)                                ; exact Int cast
+            | (real-to-int expr)                                ; floor to Int
             | true | false
             | (BINOP expr expr)
             | (not expr)
@@ -207,8 +211,9 @@ expr      ::= (var STRING)
 triggers  ::= (triggers (trigger expr*)*)              ; preserved from Verus
 
 BINOP     ::= add | sub | mul | ediv | emod
+            | realadd | realsub | realmul | realdiv
             | lt | le | gt | ge
-            | eq | ne                                           ; Int equality
+            | eq | ne                                           ; value equality
             | iff | niff                                        ; Prop (bool) equality
             | and | or | implies
 ```
@@ -236,6 +241,25 @@ BINOP     ::= add | sub | mul | ediv | emod
   `from_bytes`). `usize`/`isize` use the project's architecture-neutral
   64-bit convention. `char` clipping fails closed because Unicode scalar
   values are not one contiguous range.
+- Verus mathematical `real` is Mathlib `Real`, distinct from `Int` and
+  from executable `f32`/`f64` (which remain unsupported). The frontend already
+  supplies `TypX::Real`, exact decimal `Constant::Real`, `RealArith`, and
+  `IntToReal`/`RealToInt` SST nodes; no frontend fork change is needed.
+  Decimal literals become `(real numerator denominator)` using arbitrary-
+  precision integers, never a floating-point parse. The decoder rejects a
+  nonpositive denominator or malformed arity. Real literals render with an
+  explicit `Real` ascription; `realadd`/`realsub`/`realmul` render native real
+  operations. `realdiv` always renders `Vermilion.realDiv`: ordinary `/`
+  when the divisor is nonzero, an opaque function of the numerator otherwise,
+  preserving Verus/SMT underspecification at zero rather than importing
+  Mathlib's `x / 0 = 0` convention. Integer `ediv`/`emod` are unchanged.
+  `int-to-real` is exact casting and `real-to-int` is `Int.floor`, including
+  negative inputs (not truncation). Real binders, spec signatures, conditionals,
+  higher-order arrows, and quantifiers use the same structural forms as other
+  types and contribute no integer-range facts. Real arithmetic and signatures
+  force `noncomputable` spec definitions; Mathlib supplies the real comparison
+  instances and its `FloorRing Real` instance. Nothing invents a new inhabitant.
+  See [the runnable example](../examples/native-reals/README.md).
 - vstd collections keep their vstd operation names structurally: `Seq` is a
   Lean `List`, `Set` a `Finset`, `Multiset` a Mathlib `Multiset`, and `Map`
   a finite key set plus a total lookup function (indexing off the domain is

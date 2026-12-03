@@ -361,14 +361,31 @@ classical themselves (`chooseSpec`, possibly-zero `ediv`/`emod`), and —
 transitively — bodies applying any such definition (Lean's compiler
 rejects a computable `def` that calls a noncomputable one). Fixpoint over
 the module's spec fns. -/
-def classicalClosure (specFns : Array SpecFn) : List String := Id.run do
+def classicalClosure (specFns : Array SpecFn)
+    (datatypes : Array DataView := #[]) : List String := Id.run do
+  -- Real fields may be hidden behind a monomorphic datatype name. Close
+  -- this property transitively (also through generic fields/containers)
+  -- before deciding whether a spec definition can be compiled.
+  let mut realData : Array String := #[]
+  let mut growing := true
+  while growing do
+    growing := false
+    for data in datatypes do
+      unless realData.contains data.id.qualified do
+        if data.variants.any (fun variant => variant.fields.any fun field =>
+            field.ty.hasReal || field.ty.dataRefs.any realData.contains) then
+          realData := realData.push data.id.qualified
+          growing := true
+  let hasReal (ty : Ty) := ty.hasReal || ty.dataRefs.any realData.contains
   -- Seed: definitions noncomputable on their own (these markers also come
   -- from `needsClassical` in `renderSpecFn` directly; the seed only feeds
   -- the propagation).
   let mut classical : List String := []
   for specFn in specFns do
     if specFn.uninterpreted || specFn.body.needsClassical ||
-        specFn.needsPropDecidable then
+        specFn.needsPropDecidable || hasReal specFn.ret ||
+        specFn.binders.any (fun binder => hasReal binder.ty) ||
+        specFn.body.dataRefs.any realData.contains then
       classical := specFn.id.qualified :: classical
   -- Propagate only into VALUE-returning definitions: a Prop-valued def is
   -- erased by the compiler, so it neither needs the marker nor infects its
@@ -409,7 +426,8 @@ def renderSpecFn (specFn : SpecFn) (forceClassical : Bool := false) :
   -- `termination_by` from the Verus-checked decreases measures.
   let recursive := specFn.isRecursive
   let propDec := specFn.needsPropDecidable
-  let classical := specFn.body.needsClassical || forceClassical || propDec
+  let classical := specFn.body.needsClassical || forceClassical || propDec ||
+    specFn.ret.hasReal || specFn.binders.any (·.ty.hasReal)
   let mut out := ""
   -- Navigation marker: the editor's Lean→Rust jump (⌘⇧J) reads the
   -- definition's source position from this line.
@@ -551,7 +569,7 @@ def renderSpecsSection (datatypes : Array DataView) (specFns : Array SpecFn) :
   let mut out := ""
   for data in datatypes do
     out := out ++ renderDatatype data
-  let classical := classicalClosure specFns
+  let classical := classicalClosure specFns datatypes
   let force := fun (specFn : SpecFn) => classical.contains specFn.id.qualified
   for group in specFnGroups specFns do
     if group.size == 1 then

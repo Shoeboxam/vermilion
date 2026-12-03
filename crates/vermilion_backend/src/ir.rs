@@ -29,6 +29,15 @@ fn write_expr(out: &mut String, expr: &Expr) {
     match expr {
         Expr::Var(name) => write!(out, "(var {})", quoted(name)).unwrap(),
         Expr::Int(digits) => write!(out, "(int {digits})").unwrap(),
+        Expr::Real(numerator, denominator) => {
+            write!(out, "(real {numerator} {denominator})").unwrap();
+        }
+        Expr::IntToReal(inner) | Expr::RealToInt(inner) => {
+            let head = if matches!(expr, Expr::IntToReal(_)) { "int-to-real" } else { "real-to-int" };
+            write!(out, "({head} ").unwrap();
+            write_expr(out, inner);
+            out.push(')');
+        }
         Expr::True => out.push_str("true"),
         Expr::False => out.push_str("false"),
         Expr::Binary(op, lhs, rhs) => {
@@ -618,6 +627,19 @@ mod tests {
         assert!(ir.contains("(result (\"r\" Int))"));
         assert!(ir.contains("(ensures (le (var \"r\") (int 10))))"));
         assert!(ir.ends_with(")\n"));
+    }
+
+    #[test]
+    fn serializes_reals_without_integer_division() {
+        let mut out = String::new();
+        write_expr(&mut out, &Expr::binary(BinOp::RealDiv,
+            Expr::Real("1".into(), "10".into()),
+            Expr::IntToReal(Box::new(Expr::Int("2".into())))));
+        assert_eq!(out, "(realdiv (real 1 10) (int-to-real (int 2)))");
+        assert_eq!(Ty::Real.ir_form(), "Real");
+        out.clear();
+        write_expr(&mut out, &Expr::RealToInt(Box::new(Expr::Real("-27".into(), "10".into()))));
+        assert_eq!(out, "(real-to-int (real -27 10))");
     }
 
     #[test]
