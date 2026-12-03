@@ -97,6 +97,7 @@ private def emitPerFile (document : Document) (rustFile : String)
   let emission ← emitFile leanPath source
   let manifest := renderManifest .perFile rustFile leanPath.toString none
     (fingerprintFunctions obligations) records document.refused
+    document.bindingsConfig (nativeImports document.datatypes document.specFns) document.trusted
   let _ ← emitFile jsonPath manifest
   -- A stale per-function unit directory from an earlier `--mode
   -- per-function` run would shadow this module for every consumer.
@@ -156,6 +157,7 @@ private def emitPerFunction (document : Document) (rustFile : String)
     records := records ++ unit.records
   let manifest := renderManifest .perFunction rustFile unitDir.toString specs
     (fingerprintFunctions obligations) records document.refused
+    document.bindingsConfig (nativeImports document.datatypes document.specFns) document.trusted
   let _ ← emitFile jsonPath manifest
   -- Drop unit files whose function no longer exists, and the stale
   -- per-file module from an earlier per-file run.

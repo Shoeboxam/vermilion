@@ -164,6 +164,7 @@ banner "$contracts_phase" "incrementality + fail-closed + interactive evidence c
 ./scripts/test_typeclass_evidence.sh
 ./scripts/test_render_hygiene.sh
 ./scripts/test_native_reals.sh
+python3 ./scripts/test_native_bindings.py
 
 if [[ "$scope" == smoke ]]; then
   echo "Vermilion smoke suite passed: every example verified by Lean (or" \

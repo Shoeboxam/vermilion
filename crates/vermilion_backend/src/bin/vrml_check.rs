@@ -228,7 +228,7 @@ fn ensure_specs_olean(
     let source = std::fs::read_to_string(source_lean)
         .map_err(|error| format!("cannot read {source_lean}: {error}"))?;
     let fingerprint = format!("{source_lean}\n{}\n", fnv1a(&source));
-    if olean.exists() && std::fs::read_to_string(&stamp).ok().as_deref() == Some(&fingerprint) {
+    if !native_check_enabled() && olean.exists() && std::fs::read_to_string(&stamp).ok().as_deref() == Some(&fingerprint) {
         return Ok(shadow_root);
     }
     if let Some(parent) = olean.parent() {
@@ -237,12 +237,25 @@ fn ensure_specs_olean(
     // Compile to a temporary sibling and rename, so concurrent checks never
     // observe a torn olean.
     let temp = olean.with_extension(format!("olean.tmp-{}", std::process::id()));
+    // Audit shared native evidence on every compile, including --only runs
+    // which do not separately select its evidence unit. Preserve its module
+    // name by copying into a temporary root with the same relative path.
+    let (compile_root, compile_source) = if native_check_enabled() {
+        let audit = native_audit_copy(source_lean)?;
+        let native_root = format!(".vermilion/native-modules-{}", std::process::id());
+        let native_source = Path::new(&native_root).join(&module_rel);
+        if let Some(parent) = native_source.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(audit, &native_source).map_err(|e| e.to_string())?;
+        (native_root, native_source.display().to_string())
+    } else { (root, source_lean.to_owned()) };
     let mut command = lean_command(lean_path, extra_root);
     command
-        .arg(format!("--root={root}"))
+        .arg(format!("--root={compile_root}"))
         .arg("-o")
         .arg(&temp)
-        .arg(source_lean);
+        .arg(compile_source);
     let output = command
         .output()
         .map_err(|error| format!("cannot run lean: {error}"))?;
@@ -622,6 +635,132 @@ fn llm_report(record: &ObligationRecord, lean_detail: &str, generated: &str, twi
     report
 }
 
+/// Append kernel dependency audits to the *actual* source checked (delta
+/// modules discard original module footers). Never reuse this wrapper by mtime.
+fn native_audit_copy(source: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(source).map_err(|e| e.to_string())?;
+    let mut audits = String::new();
+    let mut current = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("-- vrml:begin ") {
+            current = rest.split_whitespace().next().map(str::to_owned);
+        }
+        if line.starts_with("@[vrml_obligation]") {
+            let name = current.as_ref().ok_or("obligation without identity")?;
+            if !vermilion_backend::native::lean_name(name) { return Err("invalid audited name".into()); }
+            audits.push_str(&format!("\nvrml_native_audit {name}\n"));
+        }
+        if line.starts_with("@[vrml_evidence]") {
+            let name = line.split_whitespace().nth(if line.contains("local instance") { 4 } else { 3 }).ok_or("invalid evidence declaration")?;
+            if !vermilion_backend::native::lean_name(name) { return Err("invalid evidence name".into()); }
+            audits.push_str(&format!("\nvrml_native_audit {name}\n"));
+        }
+    }
+    let dest = format!(".vermilion/native-audit-{}-{}.lean", std::process::id(), fnv1a(source));
+    std::fs::create_dir_all(".vermilion").map_err(|e| e.to_string())?;
+    std::fs::write(&dest, format!("{text}\n{audits}")).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// Elaborate canonical expected propositions before user proof text can
+/// introduce local notation or shadowing declarations. The final kernel
+/// types must agree, not merely have byte-identical printed signatures.
+fn native_twin_copy(unit: &Unit) -> Result<String, String> {
+    let mut text = unit.twin_source.clone();
+    let mut logical_expectations = String::new();
+    let mut verified = String::new();
+    let mut validations = String::new();
+    let mut scaffolding = unit.twin_source.clone();
+    for line in unit.generated_source.lines() {
+        let Some(rest) = line.strip_prefix("-- vrml:begin ") else { continue; };
+        let name = rest.split_whitespace().next().ok_or("missing block identity")?;
+        let actual = block_of(&unit.twin_source, name).ok_or("missing twin block")?;
+        let generated = block_of(&unit.generated_source, name).ok_or("missing generated block")?;
+        let (_, body) = split_block(&actual).ok_or("missing twin proof term")?;
+        validations.push_str(&format!("vrml_native_proof_body {}\n", serde_json::to_string(&format!("by\n{body}")).map_err(|e| e.to_string())?));
+        scaffolding = scaffolding.replacen(&actual, &generated, 1);
+    }
+    if scaffolding != rewrite_specs_import(&unit.generated_source) {
+        return Err("native twin changed machine scaffolding; shared helpers belong in the imported user module".into());
+    }
+    for record in &unit.records {
+        let block = block_of(&unit.generated_source, &record.name).ok_or("missing generated block")?;
+        let (signature, _) = split_block(&block).ok_or("missing generated signature")?;
+        let marker = if record.kind == "typeclass_evidence" { "@[vrml_evidence]" } else { "@[vrml_obligation]" };
+        let declaration = signature[signature.find(marker).ok_or("missing declaration marker")?..].trim_end();
+        let declaration = declaration.strip_suffix(":= by").ok_or("missing declaration body")?;
+        // Everything after the declared name is the canonical telescope and
+        // result type. Generated names are identifiers, never Lean snippets.
+        let words: Vec<_> = declaration.split_whitespace().collect();
+        let name_index = if record.kind == "typeclass_evidence" {
+            words.iter().position(|word| *word == "instance").ok_or("missing instance")? + 1
+        } else { 2 };
+        let declared = *words.get(name_index).ok_or("missing declaration name")?;
+        let name_start = declaration.find(declared).ok_or("missing declaration name")?;
+        let telescope = &declaration[name_start + declared.len()..];
+        let proof_name = if record.kind == "typeclass_evidence" { declared } else { &record.name };
+        let expected = format!("vrml_native_remember {proof_name} {telescope}\n");
+        if record.kind == "typeclass_evidence" {
+            let begin = format!("-- vrml:begin {} ", record.name);
+            let at = text.find(&begin).ok_or("missing twin evidence")?;
+            text.insert_str(at, &expected);
+        } else {
+            logical_expectations.push_str(&format!("namespace {}\n{}end {}\n", record.namespace, expected, record.namespace));
+        }
+        verified.push_str(&format!("\nvrml_native_verified {proof_name}\n"));
+    }
+    if !logical_expectations.is_empty() {
+        let at = text.find("namespace ").ok_or("missing twin namespace")?;
+        text.insert_str(at, &logical_expectations);
+    }
+    // Validate term boundaries before executing any user proof. In particular
+    // an evidence body cannot escape its declaration and alter the context
+    // in which later canonical propositions are elaborated.
+    let imports_end = text.lines().scan(0, |offset, line| {
+        *offset += line.len() + 1;
+        Some((*offset, line))
+    }).take_while(|(_, line)| line.is_empty() || line.starts_with("import "))
+      .map(|(end, _)| end).last().ok_or("missing native imports")?;
+    text.insert_str(imports_end, &validations);
+    let dest = format!(".vermilion/native-twin-{}-{}.lean", std::process::id(), fnv1a(&unit.twin));
+    std::fs::write(&dest, format!("{text}\n{verified}")).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+fn prepare_native(manifest: &ModuleManifest) -> Result<(), String> {
+    // This variable is process-local; callers cannot opt ordinary manifests
+    // into weaker checks or suppress native checking through the environment.
+    std::env::remove_var("VERMILION_NATIVE_CHECK_ACTIVE");
+    let Some(config) = &manifest.bindings_config else {
+        if !manifest.native_modules.is_empty() || manifest.native_policy.is_some() {
+            return Err("incomplete native metadata".into());
+        }
+        return Ok(());
+    };
+    if manifest.native_policy.as_deref() != Some("typed-cli-v1") || manifest.native_modules.is_empty() {
+        return Err("unsupported/incomplete native metadata".into());
+    }
+    let path = Path::new(config);
+    if path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err("native bindings path must be repository-relative".into());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if manifest.bindings_hash.as_deref() != Some(&vermilion_backend::native::fingerprint(&text)) {
+        return Err("native bindings changed; regenerate IR and obligations".into());
+    }
+    let config = vermilion_backend::native::Bindings::parse(&text)?;
+    let mut modules: Vec<_> = config.types.iter().chain(&config.functions).map(|e| e.module.clone()).collect();
+    modules.sort(); modules.dedup();
+    let mut recorded = manifest.native_modules.clone(); recorded.sort(); recorded.dedup();
+    if recorded != modules { return Err("native module inventory differs from bindings".into()); }
+    eprintln!("native semantic mappings (trusted model choices; fresh CLI check):");
+    for e in config.types.iter().chain(&config.functions) { eprintln!("  {} -> {} (import {})", e.rust, e.lean, e.module); }
+    let status = Command::new("lake").args(["build", "Vermilion", "Vermilion.Native"]).args(&modules).status().map_err(|e| e.to_string())?;
+    if !status.success() { return Err("Lake failed to rebuild native dependencies".into()); }
+    std::env::set_var("VERMILION_NATIVE_CHECK_ACTIVE", "1");
+    Ok(())
+}
+
 /// The verified-hash cache: statement hashes whose generated proof Lean has
 /// already kernel-checked in an earlier run. Keyed to the built Vermilion
 /// library so prelude/tactic changes invalidate it wholesale.
@@ -643,8 +782,12 @@ fn library_stamp() -> String {
 /// Incremental skipping of unchanged goals is DISABLED until the workflow
 /// is settled (it interacted confusingly with live editing). The plumbing
 /// stays behind an explicit opt-in for experiments only.
+fn native_check_enabled() -> bool {
+    std::env::var_os("VERMILION_NATIVE_CHECK_ACTIVE").is_some()
+}
+
 fn cache_enabled() -> bool {
-    std::env::var_os("VERMILION_CHECK_CACHE").is_some()
+    !native_check_enabled() && std::env::var_os("VERMILION_CHECK_CACHE").is_some()
 }
 
 fn load_cache() -> VerifiedCache {
@@ -782,7 +925,11 @@ fn twin_source_with_fallback(twin: &str, manifest: &ModuleManifest) -> String {
 fn units_of(manifest: &ModuleManifest, only: &[String]) -> Vec<Unit> {
     let mut units: Vec<Unit> = Vec::new();
     for record in &manifest.obligations {
-        if !only.is_empty() && !only.iter().any(|name| *name == record.namespace) {
+        // Native Evidence is an imported dependency, not an independently
+        // skippable VC. Validate its complete current scaffold/type/body even
+        // when --only selects a consumer (or no logical function at all).
+        let required_evidence = native_check_enabled() && record.kind == "typeclass_evidence";
+        if !required_evidence && !only.is_empty() && !only.iter().any(|name| *name == record.namespace) {
             continue;
         }
         let lean_file = manifest.lean_file_of(record).to_owned();
@@ -833,7 +980,37 @@ fn twin_check(
     lean_path: &Option<String>,
     skip_identical: bool,
 ) -> i32 {
+    let skip_identical = skip_identical && !native_check_enabled();
     let per_function = manifest.is_per_function();
+    if native_check_enabled() {
+        for unit in units {
+            for record in &unit.records {
+                let same = block_of(&unit.twin_source, &record.name) == block_of(&unit.generated_source, &record.name);
+                if !same && !twin_covers(&unit.twin_source, &unit.generated_source, record) {
+                    eprintln!("native twin is stale, changed its signature, or contains a hole: {}", record.name);
+                    return 1;
+                }
+            }
+        }
+        if let Some(specs) = &manifest.specs_lean {
+            let generated = std::fs::read_to_string(specs).unwrap_or_default();
+            let twin = std::fs::read_to_string(twin_of(specs)).unwrap_or_default();
+            if twin != generated {
+                eprintln!("native Specs twin must match current machine definitions; put helpers in the imported user module");
+                return 1;
+            }
+        }
+        for unit in units {
+            let end = unit.generated_source.find("-- vrml:begin ")
+                .into_iter().chain(unit.generated_source.find("namespace ")).min()
+                .unwrap_or(unit.generated_source.len());
+            let preamble = rewrite_specs_import(&unit.generated_source[..end]);
+            if !unit.twin_source.starts_with(&preamble) {
+                eprintln!("native twin must retain current machine preamble");
+                return 1;
+            }
+        }
+    }
     let matches_generated = |unit: &Unit| {
         if per_function {
             unit.twin_source == rewrite_specs_import(&unit.generated_source)
@@ -846,7 +1023,7 @@ fn twin_check(
     for unit in units {
         if !Path::new(&unit.twin).exists() {
             eprintln!("twin check: {} does not exist — run vrml_sync first", unit.twin);
-            return 2;
+            return if native_check_enabled() { 1 } else { 2 };
         }
         if skip_identical && matches_generated(unit) {
             skipped += 1;
@@ -911,7 +1088,18 @@ fn twin_check(
         }
         return 0;
     }
-    let outputs = run_lean_parallel(&twins, lean_path, false, extra_root.as_deref());
+    let checked_twins = if native_check_enabled() {
+        let mut checked = Vec::new();
+        for twin in &twins {
+            let Some(unit) = units.iter().find(|unit| &unit.twin == twin) else { return 2; };
+            match native_twin_copy(unit) {
+                Ok(file) => checked.push(file),
+                Err(error) => { eprintln!("native twin expectations: {error}"); return 2; }
+            }
+        }
+        checked
+    } else { twins.clone() };
+    let outputs = run_lean_parallel(&checked_twins, lean_path, false, extra_root.as_deref());
     let mut failed = false;
     for (twin, output) in twins.iter().zip(outputs) {
         let Some(output) = output else {
@@ -962,7 +1150,13 @@ fn run_lean_parallel(
                 if json {
                     command.arg("--json");
                 }
-                command.arg(&files[index]);
+                let checked = if native_check_enabled() {
+                    match native_audit_copy(&files[index]) {
+                        Ok(path) => path,
+                        Err(error) => { eprintln!("native audit wrapper: {error}"); continue; }
+                    }
+                } else { files[index].clone() };
+                command.arg(&checked);
                 let started = std::time::Instant::now();
                 let output = command.output().ok();
                 // Machine-readable per-unit timing (stderr): the sweep
@@ -1053,6 +1247,15 @@ fn main() {
         }
     };
 
+    // A native verdict is always a fresh, one-shot check. Lake owns
+    // transitive dependency rebuilding; no timestamp-only verdict shortcuts.
+    if let Err(error) = prepare_native(&manifest) {
+        eprintln!("native verification preparation failed: {error}");
+        std::process::exit(2);
+    }
+    for trusted in &manifest.trusted_contracts {
+        eprintln!("trusted external contract: {} ({}:{})", trusted.function, trusted.rust_span.file, trusted.rust_span.start_line);
+    }
     let lean_path = resolve_lean_path();
     let units = units_of(&manifest, &only);
 
@@ -1075,6 +1278,10 @@ fn main() {
     // driver's fast path uses this so the editor keeps its blue "discharged
     // interactively" squiggles even when the redundant generated check is
     // skipped; auto obligations produce no diagnostic (they are simply green).
+    if coverage_only && native_check_enabled() {
+        // Static coverage is not a native verification verdict.
+        std::process::exit(if refused_count > 0 { 1 } else { 0 });
+    }
     if coverage_only {
         // stdout only (the driver redirects it to the check file); the fast
         // path prints its own human summary, so emit no stderr here.
@@ -1096,6 +1303,34 @@ fn main() {
     // twin proof are recognized statically (the driver kernel-checks the
     // twin itself). Only what remains is elaborated, as one delta module
     // per generated file — in parallel across per-function units.
+    if native_check_enabled() {
+        // Validate even unused bindings and zero-pending/--only invocations.
+        if let (Some(source), Some(module)) = (&manifest.specs_lean, &manifest.specs_module) {
+            if let Err(error) = ensure_specs_olean(source, module, &lean_path, None) {
+                eprintln!("native signature validation failed: {error}");
+                std::process::exit(2);
+            }
+        } else {
+            // Signature checks live in the machine preamble. Do not attempt
+            // generated VCs here: manual proofs may be their only discharge.
+            let source = match std::fs::read_to_string(&manifest.lean_file) {
+                Ok(source) => source,
+                Err(error) => { eprintln!("{error}"); std::process::exit(2); }
+            };
+            let end = source.find("-- vrml:begin ").into_iter()
+                .chain(source.find("namespace ")).min().unwrap_or(source.len());
+            let mut preamble = source[..end].to_owned();
+            if preamble.lines().any(|line| line == "section") { preamble.push_str("\nend\n"); }
+            let path = format!(".vermilion/native-preamble-{}.lean", std::process::id());
+            if let Err(error) = std::fs::write(&path, preamble) { eprintln!("{error}"); std::process::exit(2); }
+            let status = lean_command(&lean_path, None).arg(path).status();
+            if !status.is_ok_and(|s| s.success()) { std::process::exit(1); }
+        }
+        if units.iter().any(|u| u.records.iter().any(|r| twin_covers(&u.twin_source, &u.generated_source, r))) {
+            let code = twin_check(&manifest, &units, &lean_path, false);
+            std::process::exit(if refused_count > 0 { code.max(1) } else { code });
+        }
+    }
     let mut cache = load_cache();
     let mut skipped = 0usize;
     let mut interactive: Vec<(String, String)> = Vec::new();

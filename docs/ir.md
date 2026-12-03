@@ -28,7 +28,15 @@ Whitespace and comments separate tokens and are otherwise ignored.
 ## Grammar
 
 ```
-file      ::= (vrml-ir 1 datatype* (specfn | specfn-opaque)* function* refused*)
+file      ::= (vrml-ir 1 bindings-config? trusted-contract*
+                 (datatype | native-type)*
+                 (specfn | specfn-opaque | native-specfn)* function* refused*)
+
+bindings-config ::= (bindings-config STRING STRING) ; repo-relative config path, content hash
+trusted-contract ::= (trusted-contract id span)      ; consumed external_body contract
+native-type ::= (native-type id span STRING STRING) ; module and exact Lean constant name
+native-specfn ::= (native-specfn id span STRING STRING
+                    (binders binder*) (ret type))   ; source-derived monomorphic signature
 
 id        ::= (id STRING (STRING*) STRING)             ; crate, modules, name
 
@@ -609,6 +617,24 @@ single `generated/<stem>.lean`. The IR itself is identical in both modes.
 The manifest's `obligations` array contains both logical VC records and any
 `kind: "typeclass_evidence"` records; both use the same marker/hash/span
 lifecycle in `vrml_check` and `vrml_sync`.
+
+## Native semantic mappings
+
+`native-type`/`native-specfn` declare explicit identifier-only semantic bindings.
+The adapter validates source declarations against the full exported VIR inventory
+before lowering; native signatures admit only unrefined `int`/`real`/`bool` and
+mapped opaque types. The Lean decoder validates names/conflicts, precollects all
+declarations and resolves applications recursively (including triggers and
+callee contracts) into the existing resolved external-application representation.
+The native registry has the same semantic/fail-closed policy as the shipped
+vstd registry; unresolved ordinary spec functions remain ordinary declarations.
+Target names render rooted. Types retain structured `(data id)` references to
+checked native aliases, never fabricated datatype constructors or field facts.
+Exact target signatures and inhabitance are validated by proof-side Lean commands,
+not by trusting the strings. See [registration and restrictions](native-lean-bindings.md).
+The manifest carries the bindings config path/hash, module inventory, native policy
+and consumed trusted contracts. Native dependency freshness and axiom auditing
+are mandatory in the one-shot checker, independently of statement hashes.
 
 ## Coverage
 

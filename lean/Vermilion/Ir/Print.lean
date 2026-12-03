@@ -228,7 +228,7 @@ partial def Expr.needsClassical : Expr → Bool
     a.needsClassical || b.needsClassical
   | .seqUpdate a b c | .seqSubrange a b c =>
     a.needsClassical || b.needsClassical || c.needsClassical
-  | .vstdApply _ _ args => args.any Expr.needsClassical
+  | .vstdApply path _ args => path.startsWith "native:" || args.any Expr.needsClassical
   | .bitOp _ _ _ a b => a.needsClassical || b.needsClassical
   | .coll _ args | .apply _ _ args | .ctor _ _ _ args =>
     args.any Expr.needsClassical

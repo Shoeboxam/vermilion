@@ -328,8 +328,19 @@ structure FunctionView where
 /-- A user spec function to emit as a real Lean definition (`@[simp] def`
 — the simp equation is the per-occurrence ground defining equation of the
 no-fuel design). -/
+structure NativeTarget where
+  moduleName : String
+  leanName : String
+  deriving Repr, BEq, Inhabited
+
+structure TrustedContract where
+  id : FunctionId
+  span : Span
+  deriving Repr, BEq, Inhabited
+
 structure SpecFn where
   id : FunctionId
+  native : Option NativeTarget := none
   /-- Rust span of the `spec fn` definition (editor navigation from the
   emitted `def` back to the source). -/
   span : Span
@@ -372,6 +383,7 @@ field accessors and variant predicates — structural facts come from the
 kernel, never from axioms. -/
 structure DataView where
   id : FunctionId
+  native : Option NativeTarget := none
   typeParams : Array String
   variants : Array DataVariant
   deriving Repr, BEq, Inhabited

@@ -5,6 +5,7 @@
 
 pub mod ir;
 pub mod model;
+pub mod native;
 pub mod project;
 
 pub use ir::write_ir;

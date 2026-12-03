@@ -69,6 +69,28 @@ The rest of this page enumerates the *semantic assumptions* components
 1–4 make — the specific claims a reviewer (or the future foundational
 generator) must accept or discharge.
 
+## User native Lean bindings
+
+[Typed native mappings](native-lean-bindings.md) are explicit additions to the
+semantic translation boundary: a Rust declaration is assigned an existing Lean
+mathematical meaning. Exact signature checking proves compatibility, **not**
+semantic correspondence. Opaque native types contribute no Rust field semantics
+or fabricated inhabitants; initial mapped function signatures exclude erased
+range refinements. Consumed external-body contracts are separately reported.
+No OpenDP-owned adapter, sampler, interval operation or constructor becomes
+trusted merely by importing the new numerical model.
+
+For native manifests the checker rebuilds transitive imports with Lake,
+recompiles shared definitions/evidence, re-elaborates accepted manual proofs,
+and rejects imported `sorryAx`/custom axiom dependencies through Lean's
+`collectAxioms` (allowing only standard propext/choice/quotient axioms).
+Native cache/identical-twin shortcuts are disabled. Config changes require
+regeneration; dependency edits require rechecking even with unchanged hashes.
+Watch/editor timestamp freshness is intentionally unsupported and withheld.
+These measures are conventional trusted reporting/build logic, not a verified
+snapshot or foundational VC-generation theorem. Concurrent source edits during
+checking remain outside the supported one-shot workflow.
+
 ## The fail-closed principle
 
 Unsupported constructs receive explicit source-mapped refusal diagnostics.

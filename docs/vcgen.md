@@ -717,6 +717,43 @@ resets in `(BRANCH)` and `(LOOP)`). This is what keeps the machine attempt
 trusted base (the equations are theorems of the emitted definitions). See
 `.claude/memory/spec-fns-no-inlining-no-fuel.md`.
 
+## Native specification bindings
+
+Native semantic binding resolution precedes VC construction and does not alter
+any statement transition above. Before definitions elaborate, native Specs
+check the imported environment against the trusted `Vermilion.Native` baseline:
+no extra parser/macro/elaborator registrations, changes to existing global
+instances, added instances other than `Inhabited`/`SizeOf`, or declarations
+occupying Rust emission namespaces. The initial slice refuses these ambient
+semantic changes rather than allowing native imports to reinterpret rendered
+Rust operators or names. Native spec declarations seed visibility zero
+and do not emit an uninterpreted constant or defining equation; their applications
+use the exact rooted Lean target. The function's source-derived signature is
+checked against the constant's actual full type (`vrml_native_check`), with no
+implicit/coercion insertion or unsupported dependent/universe parameters. Native
+type aliases require actual `Inhabited` evidence; structural operations and
+internal field type facts are not generated. All native references count as
+noncomputable for local definition compilation. Both layouts import the shared
+native signature/probe definitions, emitted once in Specs in per-function mode.
+
+A native success verdict additionally requires current Lake-built dependencies,
+current Specs/Evidence recompilation, actual elaboration of every accepted proof,
+and transitive axiom auditing of targets/probes and accepted logical/evidence
+declarations. Canonical expected propositions are elaborated before user proof
+text; actual proof types must be definitionally equal, not merely printed the
+same under user-local notation. Native Specs twins exactly mirror machine
+definitions, all scaffolding outside proof bodies remains machine-exact, and
+each proof block parses as one term (no escaping top-level commands).
+Native evidence records cannot be filtered out by `--only` and are compared
+using their actual instance declaration names. Unit twins retain current
+machine imports/preambles. The allowlist is `propext`, `Classical.choice`, `Quot.sound`;
+`sorryAx` and custom dependencies are rejected. Audit commands are appended to
+the actual checker-produced delta/twin wrappers (not a discarded module footer).
+Native statement hashes still preserve user proofs; they do not authorize skipping
+rechecking when a mapping/import changes. Native operation is one-shot CLI-only;
+watch refuses it and editor timestamps cannot claim current native verification.
+See [native bindings](native-lean-bindings.md) for trust and initial restrictions.
+
 ## What the foundational version must establish
 
 The relation above is currently *asserted* to be a correct VC generator. The

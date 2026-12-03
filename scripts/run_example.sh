@@ -2,6 +2,7 @@
 # Shared per-example driver. Usage:
 #   run_example.sh <example-dir> <source.rs> [--lib <LakeLib>] [--expect-failure]
 #                  [--manual-proofs] [--clean-env] [--per-function|--per-file]
+#                  [--bindings <repo-relative.json>]
 #                  [--help]
 #
 # Flow (Lean is the only verifier; Verus runs --no-verify as a front end):
@@ -28,6 +29,8 @@
 # --manual-proofs accepts automation failures in generated/ as long as the
 #   proofs/ twin discharges every obligation (no `sorry` after reconciling
 #   with your hand-written proofs; the twin is still kernel-checked).
+# --bindings registers typed native specifications (docs/native-lean-bindings.md).
+#   One-shot CLI only: rechecks imports/proofs instead of timestamp shortcuts.
 # --clean-env starts from a clean slate: removes generated/ and the cached
 #   .vermilion artifacts of this example. Your proofs/ twin is never touched.
 #
@@ -48,10 +51,12 @@ verus_externs=()
 manual_proofs=0
 clean=0
 generated_root=""
+bindings=""
 emit_mode="${VERMILION_EMIT_MODE:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --lib) lib="$2"; shift 2 ;;
+    --bindings) bindings="$2"; shift 2 ;;
     --expect-failure) expect_failure=1; shift ;;
     --expect-unsupported) expect_unsupported=1; shift ;;
     # --expect-partial expects the adapter to lower the file EXCEPT for at
@@ -91,6 +96,12 @@ repository="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repository"
 relative_dir="${example_dir#"$repository"/}"
 stem="$(basename "$source_file" .rs)"
+# Native semantics are explicit and cannot disappear on an unconfigured rerun.
+if [[ -z "$bindings" && -f "$relative_dir/generated/$stem.json" ]] &&
+    grep -q '"bindings_config"' "$relative_dir/generated/$stem.json"; then
+  echo "native specifications require --bindings; one-shot CLI only" >&2
+  exit 2
+fi
 
 # Live one-line status: each caption replaces the previous one.
 status() { printf '\r\033[2K\033[36m[vermilion]\033[0m %s' "$1" >&2; }
@@ -177,7 +188,7 @@ status "lowering SST to the textual IR"
 lowering_log=".vermilion/$stem-lowering.log"
 set +e
 ./crates/vermilion_direct/target/release/vermilion_direct ".vermilion/$stem-vir.bin" \
-  --out ".vermilion/$stem-ir.sexp" >/dev/null 2> "$lowering_log"
+  --out ".vermilion/$stem-ir.sexp" ${bindings:+--bindings "$bindings"} >/dev/null 2> "$lowering_log"
 lowering_status=$?
 set -e
 if [[ "$lowering_status" -ne 0 ]]; then
@@ -308,7 +319,8 @@ set +e
   > ".vermilion/$stem-check.json" 2> ".vermilion/$stem-check.human"
 check_status=$?
 set -e
-write_run_status lean "$check_status"
+# Do not publish success until required twins have also been checked.
+write_run_status lean 1
 status_clear
 cat ".vermilion/$stem-check.human" >&2
 
@@ -377,6 +389,11 @@ if [[ -n "$lib" ]]; then
     status_clear
     echo "${c_green}✓ proofs twin kernel-checked:${c_reset} $relative_dir/proofs/$stem*" >&2
   fi
+fi
+
+write_run_status lean "$check_status"
+if [[ "$manual_proofs" -eq 1 && "$check_status" -le 1 ]]; then
+  write_run_status lean 0
 fi
 
 if [[ "$expect_partial" -eq 1 ]]; then

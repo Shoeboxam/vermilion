@@ -467,9 +467,28 @@ pub fn write_ir(
     views: &[FunctionView],
     refused: &[RefusedView],
 ) -> String {
+    write_ir_with_native(datatypes, spec_fns, views, refused, None, &[])
+}
+
+pub fn write_ir_with_native(
+    datatypes: &[DatatypeView], spec_fns: &[SpecFnView], views: &[FunctionView],
+    refused: &[RefusedView], config: Option<(&str, &str)>, trusted: &[crate::model::TrustedContractView],
+) -> String {
     let mut out = String::new();
     writeln!(out, "(vrml-ir {IR_VERSION}").unwrap();
+    if let Some((path, hash)) = config { writeln!(out, "  (bindings-config {} {})", quoted(path), quoted(hash)).unwrap(); }
+    for contract in trusted {
+        write!(out, "  (trusted-contract {} ", contract.id.ir_form()).unwrap();
+        write_span(&mut out, &contract.span);
+        out.push_str(")\n");
+    }
     for datatype in datatypes {
+        if let Some(native) = &datatype.native {
+            write!(out, "  (native-type {} ", datatype.id.ir_form()).unwrap();
+            write_span(&mut out, &native.span);
+            writeln!(out, " {} {})", quoted(&native.module), quoted(&native.lean)).unwrap();
+            continue;
+        }
         write!(out, "  (datatype {}\n    ", datatype.id.ir_form()).unwrap();
         write_type_params(&mut out, &datatype.type_params);
         out.push('\n');
@@ -484,6 +503,14 @@ pub fn write_ir(
         out.push_str("    )\n");
     }
     for spec_fn in spec_fns {
+        if let Some(native) = &spec_fn.native {
+            write!(out, "  (native-specfn {} ", spec_fn.id.ir_form()).unwrap();
+            write_span(&mut out, &spec_fn.span);
+            write!(out, " {} {} (binders", quoted(&native.module), quoted(&native.lean)).unwrap();
+            for binder in &spec_fn.binders { write!(out, " ({} {})", quoted(&binder.name), binder.ty.ir_form()).unwrap(); }
+            writeln!(out, ") (ret {}))", spec_fn.ret.ir_form()).unwrap();
+            continue;
+        }
         // An uninterpreted spec fn has no body/decreases/visibility: a
         // distinct, smaller node keeps both parsers honest (docs/ir.md).
         if spec_fn.uninterpreted {

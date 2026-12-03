@@ -15,6 +15,7 @@ examples/*/proofs/*
 # workflow). Per-function emission keeps one twin per function (plus the
 # shared Specs twin) in a directory named after the source file:
 !examples/native-reals/proofs/native_reals/
+!examples/native-bindings/proofs/native_bindings/
 !examples/m2-loops/proofs/looping/
 !examples/m3-quantifiers/proofs/quantified/
 !examples/m3-traits/proofs/traits/

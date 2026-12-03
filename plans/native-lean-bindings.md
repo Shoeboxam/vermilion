@@ -37,6 +37,29 @@ No IEEE arithmetic implementation and no changes under `case-studies/aeneas/`.
    exact checked/trusted scope, regressions, and residual blockers. Independent
    soundness review precedes final commits. Coherent local commits; no push.
 
+## Updated handoff: randomized response first
+
+The user superseded the RDP kernel target after the real-number slice:
+reuse `verified-randomized-response-alerus`, integrate the existing directed
+interval implementation on a separate branch, and mechanically connect entropy,
+actual numerical cost and returned Measurement. Priority is typed native functions
+→ certified scalar contracts → required interval operations → numerical factor
+bridge → entropy/constructor correspondence. Do not trust any OpenDP-owned
+wrapper or assert a privacy axiom. General EReal, all interval operations and
+MultiDP are deferred. A component theorem is not end-to-end success.
+
+- Real slice committed `25a6395`; 16 positive obligations and two false-real
+  negatives; independent review defects fixed (nested real computations and
+  real-containing records).
+- OpenDP integration worktree: `../opendp-rr-interval` relative to the OpenDP
+  root, branch `verification/rr-interval-lean`, based on RR head
+  `0556ab78136222192b985de96c08c5f02fe404ef`. Both original branches preserved.
+- RR baseline: pinned Verus release `0.2026.11.02.8bf68ee` / Rust `1.99.1`,
+  `cargo verus verify`: 37/0 (plus vstd 2159/0). Native RR suite: 13/0.
+- The current Vermilion frontend does not parse newer `dual_spec, open`
+  annotations. Do not hide this migration blocker with independently specified
+  Lean/Rust models. Current production migration is not verified.
+
 ## Source identity
 
 Vermilion starts at `7c83bbca96940538eb282a67ca923893e5aa0e06`, also origin HEAD

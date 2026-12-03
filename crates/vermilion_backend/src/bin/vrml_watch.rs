@@ -94,6 +94,15 @@ fn iteration(
     stem: &str,
     previous: Option<&ModuleManifest>,
 ) -> Result<ModuleManifest, String> {
+    let existing = Path::new(rust_file).parent().unwrap_or_else(|| Path::new("."))
+        .join("generated").join(format!("{stem}.json"));
+    if let Ok(text) = std::fs::read_to_string(existing) {
+        if let Ok(manifest) = serde_json::from_str::<ModuleManifest>(&text) {
+            if manifest.bindings_config.is_some() {
+                return Err("native specifications are one-shot CLI only; watch cannot track native dependencies".into());
+            }
+        }
+    }
     let started = SystemTime::now();
     let (manifest_path, manifest) = regenerate(tools, rust_file, stem)?;
 

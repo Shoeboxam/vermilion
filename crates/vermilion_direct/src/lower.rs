@@ -219,6 +219,9 @@ fn datatype_id(dt: &vir::ast::Dt) -> Result<FunctionId, String> {
 /// fails closed until `mutual` emission lands.
 fn register_datatype(ctx: ExpCtx<'_>, dt: &vir::ast::Dt) -> Result<FunctionId, String> {
     let id = datatype_id(dt)?;
+    if ctx.registry.is_native_type(dt) {
+        return Ok(id);
+    }
     {
         let registered = ctx.registry.datatypes.borrow();
         if registered.iter().any(|(seen, _)| seen == dt) {
@@ -282,6 +285,7 @@ fn register_datatype(ctx: ExpCtx<'_>, dt: &vir::ast::Dt) -> Result<FunctionId, S
         dt.clone(),
         DatatypeView {
             id: id.clone(),
+            native: None,
             type_params,
             variants,
         },
@@ -326,6 +330,8 @@ pub struct SpecRegistry {
     /// crossing the fuse refuses the function cleanly.
     work: std::cell::Cell<u64>,
     spec_fns: std::cell::RefCell<Vec<(vir::ast::Fun, SpecFnView)>>,
+    native: vermilion_backend::native::Bindings,
+    pub trusted: std::cell::RefCell<Vec<vermilion_backend::model::TrustedContractView>>,
     /// Spec fns currently being lowered. A direct self-application while a
     /// fn is in flight marks it recursive; mutual recursion (re-entry of a
     /// *different* in-flight fn) fails closed.
@@ -382,8 +388,12 @@ pub struct SpecRegistry {
 }
 
 impl SpecRegistry {
-    pub fn new() -> Self {
+    pub fn new() -> Self { Self::with_native(Default::default()) }
+
+    pub fn with_native(native: vermilion_backend::native::Bindings) -> Self {
         Self {
+            native,
+            trusted: Default::default(),
             work: std::cell::Cell::new(0),
             spec_fns: std::cell::RefCell::new(Vec::new()),
             in_flight: std::cell::RefCell::new(Vec::new()),
@@ -415,6 +425,83 @@ impl SpecRegistry {
                 .map(|(_, view)| view)
                 .collect(),
         )
+    }
+}
+
+fn canonical_id(id: &FunctionId) -> String {
+    std::iter::once(id.crate_name.as_str()).chain(id.modules.iter().map(String::as_str))
+        .chain(std::iter::once(id.name.as_str())).collect::<Vec<_>>().join("::")
+}
+
+impl SpecRegistry {
+    fn is_native_type(&self, dt: &vir::ast::Dt) -> bool {
+        datatype_id(dt).ok().is_some_and(|id| self.native.types.iter().any(|e| e.rust == canonical_id(&id)))
+    }
+    fn is_native_fn(&self, fun: &vir::ast::Fun) -> bool {
+        function_id_of(&fun.path).ok().is_some_and(|id| self.native.functions.iter().any(|e| e.rust == canonical_id(&id)))
+    }
+    fn reject_native_structure(&self, dt: &vir::ast::Dt) -> Result<(), String> {
+        if self.is_native_type(dt) { Err("unsupported structural operation on a native specification type".into()) } else { Ok(()) }
+    }
+    fn note_trusted(&self, f: &FunctionSst) {
+        if f.x.attrs.is_external_body {
+            let id = function_id_of(&f.x.name.path).expect("function path");
+            let mut trusted = self.trusted.borrow_mut();
+            if !trusted.iter().any(|t| t.id == id) {
+                trusted.push(vermilion_backend::model::TrustedContractView { id, span: span(&f.span) });
+            }
+        }
+    }
+    fn native_signature_type(&self, typ: &Typ) -> Result<Ty, String> {
+        match undecorate(typ) {
+            TypX::Int(IntRange::Int) => Ok(Ty::Int),
+            TypX::Real => Ok(Ty::Real),
+            TypX::Bool => Ok(Ty::Prop),
+            TypX::Datatype(dt, args, _) if args.is_empty() && self.is_native_type(dt) => Ok(Ty::Data(datatype_id(dt)?, vec![])),
+            other => Err(format!("unsupported native signature type {other:?}; only int/real/bool and mapped opaque types are supported")),
+        }
+    }
+    /// Validate every entry against unpruned VIR and register even unused bindings.
+    pub fn register_native(&self, krate: &vir::ast::Krate, current_crate: &CrateId) -> Result<(), String> {
+        use vermilion_backend::model::NativeTarget;
+        // Built-in/vstd semantics cannot be shadowed by a project registry.
+        // Initial bindings name declarations owned by the current crate only.
+        let prefix = format!("{}::", crate_display_name(current_crate));
+        for entry in self.native.types.iter().chain(&self.native.functions) {
+            if !entry.rust.starts_with(&prefix) {
+                return Err(format!("native bindings must name current-crate declarations ({prefix})"));
+            }
+        }
+        for entry in &self.native.types {
+            let declaration = krate.datatypes.iter().find(|d| datatype_id(&d.x.name).ok().is_some_and(|id| canonical_id(&id) == entry.rust))
+                .ok_or_else(|| format!("unknown Rust native type {}", entry.rust))?;
+            if !matches!(declaration.x.transparency, vir::ast::DatatypeTransparency::Never)
+                || !declaration.x.typ_params.is_empty() || !declaration.x.typ_bounds.is_empty()
+                || declaration.x.user_defined_invariant_fn.is_some() {
+                return Err(format!("native type {} must be opaque, monomorphic, and invariant-free", entry.rust));
+            }
+            self.datatypes.borrow_mut().push((declaration.x.name.clone(), DatatypeView {
+                id: datatype_id(&declaration.x.name)?, type_params: vec![], variants: vec![],
+                native: Some(NativeTarget { module: entry.module.clone(), lean: entry.lean.clone(), span: span(&declaration.span) }),
+            }));
+        }
+        for entry in &self.native.functions {
+            let f = krate.functions.iter().find(|f| function_id_of(&f.x.name.path).ok().is_some_and(|id| canonical_id(&id) == entry.rust))
+                .ok_or_else(|| format!("unknown Rust native spec function {}", entry.rust))?;
+            if !matches!(f.x.mode, vir::ast::Mode::Spec) || !matches!(f.x.kind, vir::ast::FunctionKind::Static)
+                || f.x.body.is_some() || !f.x.typ_params.is_empty() || !f.x.typ_bounds.is_empty()
+                || !f.x.require.is_empty() || !f.x.decrease.is_empty() {
+                return Err(format!("native function {} must be a bodyless standalone monomorphic spec function without recommends", entry.rust));
+            }
+            let binders = f.x.params.iter().map(|p| Ok(Binder::new(p.x.name.to_string(), self.native_signature_type(&p.x.typ)?))).collect::<Result<Vec<_>, String>>()?;
+            let ret = self.native_signature_type(&f.x.ret.x.typ)?;
+            self.spec_fns.borrow_mut().push((f.x.name.clone(), SpecFnView {
+                id: function_id_of(&f.x.name.path)?, span: span(&f.span), type_params: vec![], binders, ret,
+                native: Some(NativeTarget { module: entry.module.clone(), lean: entry.lean.clone(), span: span(&f.span) }),
+                body: Expr::True, visible: false, param_ranges: vec![], decreases: vec![], uninterpreted: false,
+            }));
+        }
+        Ok(())
     }
 }
 
@@ -651,6 +738,7 @@ fn type_facts_rec(
     let TypX::Datatype(dt, type_args, _) = undecorate(typ) else {
         return Ok(Vec::new());
     };
+    if ctx.registry.is_native_type(dt) { return Ok(Vec::new()); }
     let lowered = binder_type(ctx, typ)?;
     match &lowered {
         Ty::Seq(_) => {
@@ -896,6 +984,7 @@ fn register_spec_fn(
         .collect();
     let view = SpecFnView {
         id: id.clone(),
+        native: None,
         span: span(&function.span),
         type_params,
         binders,
@@ -1025,6 +1114,7 @@ fn register_uninterp_spec_fn(ctx: ExpCtx<'_>, fun: &vir::ast::Fun) -> Result<Fun
     let ret = binder_type(decl_ctx, &function.x.ret.x.typ)?;
     let view = SpecFnView {
         id: id.clone(),
+        native: None,
         span: span(&function.span),
         type_params,
         binders,
@@ -1072,6 +1162,7 @@ fn ext_eq_is_plain_eq(
             ext_eq_is_plain_eq(ctx, &typs[0], visited)
         }
         TypX::Datatype(dt, type_args, _) => {
+            if ctx.registry.is_native_type(dt) { return false; }
             if let vir::ast::Dt::Path(path) = dt {
                 if is_vstd_datatype(path, "map", "Map") {
                     return false;
@@ -2548,6 +2639,11 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
                             None => fun,
                         },
                     };
+                    if ctx.registry.is_native_fn(target) {
+                        if !typs.is_empty() { return Err("native functions must be monomorphic".into()); }
+                        let id = function_id_of(&target.path)?;
+                        return Ok(Expr::Apply(id, Vec::new(), args.iter().map(|a| lower_exp(ctx, env, a)).collect::<Result<_, _>>()?));
+                    }
                     if let Some(callee) = ctx.declarations.get(target) {
                         if let Some(spec) = &callee.x.axioms.spec_axioms {
                             let id = register_spec_fn(ctx, target, spec)?;
@@ -2751,6 +2847,7 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
         // Datatype constructor: fields are re-ordered into declaration
         // order (struct syntax may name them in any order).
         ExpX::Ctor(dt, variant_name, field_binders) => {
+            ctx.registry.reject_native_structure(dt)?;
             let id = register_datatype(ctx, dt)?;
             let declaration = ctx
                 .datatype_decls
@@ -2789,6 +2886,7 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
                         .unwrap_or(Expr::True))
                 }
                 UnaryOpr::Field(field_opr) => {
+                    ctx.registry.reject_native_structure(&field_opr.datatype)?;
                     let id = register_datatype(ctx, &field_opr.datatype)?;
                     Ok(Expr::FieldOf(
                         id,
@@ -2798,6 +2896,7 @@ fn lower_exp_impl(ctx: ExpCtx<'_>, env: &Env, exp: &Exp) -> Result<Expr, String>
                     ))
                 }
                 UnaryOpr::IsVariant { datatype, variant } => {
+                    ctx.registry.reject_native_structure(datatype)?;
                     let id = register_datatype(ctx, datatype)?;
                     Ok(Expr::IsVariant(
                         id,
@@ -2918,6 +3017,7 @@ fn field_update(
             ));
         }
     };
+    ctx.registry.reject_native_structure(&opr.datatype)?;
     let id = register_datatype(ctx, &opr.datatype)?;
     let Some(declaration) = ctx.datatype_decls.get(&opr.datatype) else {
         return Err(format!("no declaration for datatype {}", id.name));
@@ -4098,6 +4198,7 @@ impl Lowering<'_> {
             .declarations
             .get(fun)
             .ok_or_else(|| format!("a call to undeclared `{}`", fun_display_name(fun)))?;
+        self.ctx.registry.note_trusted(callee);
         let callee_name = fun_display_name(fun);
         let declaration = &callee.x.decl;
         if !declaration.reqs.is_empty() {
@@ -4286,6 +4387,7 @@ impl Lowering<'_> {
             self.ctx.declarations.get(fun).ok_or_else(|| {
                 format!("no SST declaration for callee {}", fun_display_name(fun))
             })?;
+        self.ctx.registry.note_trusted(callee);
         let callee_name = fun_display_name(fun);
 
         // The contract source. A trait method impl whose declaration

@@ -38,13 +38,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
     let mut export_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
+    let mut bindings_path: Option<String> = None;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--out" => {
                 let value = arguments.next().ok_or("--out requires a path argument")?;
                 out_path = Some(PathBuf::from(value));
             }
-            _ => export_path = Some(PathBuf::from(argument)),
+            "--bindings" => bindings_path = Some(arguments.next().ok_or("--bindings requires a path")?),
+            other if other.starts_with('-') => return Err(format!("unknown option {other}").into()),
+            _ => { if export_path.is_some() { return Err("multiple VIR export paths".into()); } export_path = Some(PathBuf::from(argument)); }
         }
     }
     let export_path =
@@ -62,9 +65,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         export_path.with_file_name(name)
     });
 
+    let mut config_hash = String::new();
+    let native = if let Some(path) = &bindings_path {
+        if PathBuf::from(path).is_absolute() || PathBuf::from(path).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err("--bindings requires a repository-relative path without ..".into());
+        }
+        let text = std::fs::read_to_string(path)?;
+        config_hash = vermilion_backend::native::fingerprint(&text);
+        vermilion_backend::native::Bindings::parse(&text)?
+    } else { Default::default() };
     let export = middle::read_export(&export_path)?;
     let middle_output = middle::function_ssts(&export)?;
-    let registry = lower::SpecRegistry::new();
+    let registry = lower::SpecRegistry::with_native(native);
+    registry.register_native(&export.krate, &export.crate_id)?;
     let mut views = Vec::new();
     let mut refused = Vec::new();
     for function in &middle_output.checked {
@@ -98,8 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
+    let trusted = registry.trusted.borrow().clone();
     let (datatypes, spec_fns) = registry.into_views();
-    let ir = vermilion_backend::ir::write_ir(&datatypes, &spec_fns, &views, &refused);
+    let ir = vermilion_backend::ir::write_ir_with_native(&datatypes, &spec_fns, &views, &refused,
+        bindings_path.as_deref().map(|p| (p, config_hash.as_str())), &trusted);
     let unchanged = std::fs::read_to_string(&out_path).ok().as_deref() == Some(&ir);
     if !unchanged {
         if let Some(parent) = out_path.parent() {

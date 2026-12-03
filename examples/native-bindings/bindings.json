@@ -1,0 +1,7 @@
+{
+  "functions": [
+    {"rust": "native_bindings::ln", "module": "Vermilion.Examples.NativeNumerics", "lean": "Real.log"},
+    {"rust": "native_bindings::exp", "module": "Vermilion.Examples.NativeNumerics", "lean": "Real.exp"},
+    {"rust": "native_bindings::bump", "module": "Vermilion.Examples.NativeNumerics", "lean": "Vermilion.Examples.NativeNumerics.bump"}
+  ]
+}

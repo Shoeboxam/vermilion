@@ -140,6 +140,13 @@ Additional support exercised by the active dalek-lite benchmark includes
 For the precise semantics and restrictions, see the
 [VC-generation policy](vcgen.md), including choice and loop rules.
 
+Typed monomorphic [native Lean specification bindings](native-lean-bindings.md)
+now support `Real.log`, `Real.exp`, user mathematical definitions and restricted
+opaque type aliases through explicit one-shot CLI configuration. The
+[native-binding example](../examples/native-bindings/README.md) includes a
+Mathlib log/exp proof consumed by another Rust function and a false-log negative.
+This is not yet end-to-end OpenDP randomized-response verification.
+
 ## Limitations and current work
 
 - Ghost memory (`PointsTo`, raw pointers, cells), globals/statics, and

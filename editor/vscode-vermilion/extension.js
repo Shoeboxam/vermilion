@@ -622,8 +622,11 @@ function activate(context) {
       editor.setDecorations(verifyingMarks[1 - zigzagPhase], []);
       // Verified checkmarks / failed crosses on the fn lines of functions
       // that are neither stale (edited) nor currently under verification.
+      const nativeManifest = editor.document.languageId === 'rust'
+        ? resolveManifestContext(root, file).manifest : null;
       const marks = (marksByFile.get(file) || []).filter(
-        (mark) => !mark.stale && !inVerification(mark.line)
+        (mark) => !(nativeManifest && nativeManifest.bindings_config) &&
+          !mark.stale && !inVerification(mark.line)
       );
       editor.setDecorations(
         verifiedMark,
@@ -669,6 +672,14 @@ function activate(context) {
       return;
     }
     const name = path.basename(active);
+    const nativeContext = resolveManifestContext(root, active);
+    if (nativeContext.manifest && nativeContext.manifest.bindings_config) {
+      status.text = `$(history) vermilion: ${name} native specs — CLI only`;
+      status.tooltip = 'Rerun the explicit --bindings CLI command after any dependency change; stored results are not current verification verdicts.';
+      status.backgroundColor = undefined;
+      status.show();
+      return;
+    }
     if (staleFiles.has(active)) {
       status.text = `$(history) vermilion: ${name} edited since it was verified`;
       status.tooltip =
@@ -769,7 +780,8 @@ function activate(context) {
         const judgedAt = mtimeOf(path.join(checkDir, name));
         for (const [file, marks] of marksByFile) {
           const sourceAt = mtimeOf(file);
-          if (sourceAt === null || judgedAt === null || sourceAt <= judgedAt) {
+          if (!(manifest && manifest.bindings_config) &&
+              (sourceAt === null || judgedAt === null || sourceAt <= judgedAt)) {
             continue;
           }
           for (let index = marksBefore.get(file) || 0; index < marks.length; index += 1) {
@@ -1423,6 +1435,9 @@ function activate(context) {
   // no run is owed. Saving and ⌘⇧R verify unconditionally, and refresh()
   // flags any verdict older than the source as stale.
   const verdictIsCurrent = (documentPath) => {
+    // Native dependencies are deliberately CLI-only; never auto-claim freshness.
+    const context = resolveManifestContext(root, documentPath);
+    if (context.manifest && context.manifest.bindings_config) return false;
     const stem = path.basename(documentPath, '.rs');
     const judgedAt = mtimeOf(path.join(checkDir, `${stem}-check.json`));
     const sourceAt = mtimeOf(documentPath);

@@ -27,6 +27,16 @@ pub struct ModuleManifest {
     #[serde(default = "default_mode")]
     pub mode: String,
     pub rust_file: String,
+    #[serde(default)]
+    pub bindings_config: Option<String>,
+    #[serde(default)]
+    pub bindings_hash: Option<String>,
+    #[serde(default)]
+    pub native_modules: Vec<String>,
+    #[serde(default)]
+    pub native_policy: Option<String>,
+    #[serde(default)]
+    pub trusted_contracts: Vec<TrustedContractRecord>,
     pub lean_file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specs_lean: Option<String>,
@@ -41,6 +51,12 @@ pub struct ModuleManifest {
     /// while any exists. Absent in manifests predating isolation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<RefusedRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrustedContractRecord {
+    pub function: String,
+    pub rust_span: crate::model::Span,
 }
 
 /// One refused function's source-mapped disposition.

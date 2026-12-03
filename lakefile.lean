@@ -86,6 +86,10 @@ lean_lib DifferentialProofs where
 -- side file is plain `<stem>`. Module names must remain unique workspace-wide
 -- so Lake can resolve `import <stem>.Specs` to one library; a single shared
 -- `proofs` root would make every library claim every twin module.
+lean_lib NativeBindings where
+  srcDir := "examples/native-bindings/proofs"
+  globs := proofGlobs (run_io discoverProofRoots "examples/native-bindings/proofs")
+
 lean_lib NativeReals where
   srcDir := "examples/native-reals/proofs"
   globs := proofGlobs (run_io discoverProofRoots "examples/native-reals/proofs")

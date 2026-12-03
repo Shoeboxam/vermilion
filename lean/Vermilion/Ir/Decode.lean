@@ -1,5 +1,6 @@
 import Vermilion.Ir.Sexp
 import Vermilion.Ir.Ast
+import Vermilion.Ir.Hygiene
 import Vermilion.Vstd.Registry
 
 /-!
@@ -491,6 +492,48 @@ def decodeRefused (sexp : Sexp) : Decode RefusedFunction := do
     message := ← expectStr items[2]!
   }
 
+private def validNativeName (name : String) : Bool :=
+  !name.isEmpty && (name.splitOn ".").all (fun segment =>
+    !segment.isEmpty && !(leanReservedWords ++ ["_root_", "import"]).contains segment &&
+    (segment.toList.head?.any (fun c => c.isAlpha && c.toNat < 128 || c == '_')) &&
+    segment.toList.all (fun c => c.isAlphanum && c.toNat < 128 || c == '_' || c == '\''))
+
+private def decodeNativeTarget (moduleName leanName : Sexp) : Decode NativeTarget := do
+  let moduleName ← expectStr moduleName
+  let leanName ← expectStr leanName
+  unless validNativeName moduleName && validNativeName leanName &&
+      moduleName != "generated" && !moduleName.startsWith "generated." do
+    throw "invalid native module/constant identifier"
+  return { moduleName, leanName }
+
+/-- Resolve native semantic references using the same resolved-application
+representation as the shipped vstd registry. No term text is accepted. -/
+private partial def resolveNativeExpr (specFns : Array SpecFn) (e : Expr) : Expr :=
+  let e := e.mapChildren (resolveNativeExpr specFns)
+  match e with
+  | .apply id _ args =>
+    match specFns.find? (fun f => f.id == id && f.native.isSome) with
+    | some f =>
+      let target := f.native.get!
+      .vstdApply ("native:" ++ id.qualified) ("_root_." ++ target.leanName) args
+    | none => e
+  | _ => e
+
+private partial def resolveNativeStmt (specFns : Array SpecFn) : Stmt → Stmt
+  | .assume e => .assume (resolveNativeExpr specFns e)
+  | .assert c => .assert { c with proposition := resolveNativeExpr specFns c.proposition }
+  | .ensures c => .ensures { c with proposition := resolveNativeExpr specFns c.proposition }
+  | .invariant phase c => .invariant phase { c with proposition := resolveNativeExpr specFns c.proposition }
+  | .call c => .call { c with
+      requires := c.requires.map (fun r => { r with proposition := resolveNativeExpr specFns r.proposition })
+      ensures := c.ensures.map (resolveNativeExpr specFns) }
+  | .branch c t e => .branch (resolveNativeExpr specFns c)
+      (t.map (resolveNativeStmt specFns)) (e.map (resolveNativeStmt specFns))
+  | .loop i b e isolated => .loop (i.map (resolveNativeExpr specFns))
+      (b.map (resolveNativeStmt specFns)) (e.map (resolveNativeExpr specFns)) isolated
+  | .scope b => .scope (b.map (resolveNativeStmt specFns))
+  | s => s
+
 /-- A decoded IR document: the datatype and spec-function definitions the
 obligations reference, every checked function that lowered, and the
 per-function refusal dispositions for those that did not. -/
@@ -499,6 +542,8 @@ structure Document where
   specFns : Array SpecFn
   functions : Array FunctionView
   refused : Array RefusedFunction := #[]
+  bindingsConfig : Option (String × String) := none
+  trusted : Array TrustedContract := #[]
   deriving Repr, Inhabited
 
 /-- Decode a whole IR document: `(vrml-ir VERSION (specfn …)* FUNCTION*)`. -/
@@ -521,10 +566,44 @@ def decodeDocument (input : String) : Decode Document := do
   let mut specFns : Array SpecFn := #[]
   let mut functions : Array FunctionView := #[]
   let mut refused : Array RefusedFunction := #[]
+  let mut bindingsConfig : Option (String × String) := none
+  let mut trusted : Array TrustedContract := #[]
   for item in items.extract 1 items.size do
     match item with
     | .list inner _ =>
       match inner[0]? with
+      | some (Sexp.sym "bindings-config" _) =>
+        let args ← expectList "bindings-config" item
+        unless args.size == 2 && bindingsConfig.isNone do throw "malformed/duplicate bindings config"
+        bindingsConfig := some (← expectStr args[0]!, ← expectStr args[1]!)
+      | some (Sexp.sym "trusted-contract" _) =>
+        let args ← expectList "trusted-contract" item
+        unless args.size == 2 do throw "malformed trusted contract"
+        trusted := trusted.push { id := ← decodeFunctionId args[0]!, span := ← decodeSpan args[1]! }
+      | some (Sexp.sym "native-type" _) =>
+        let args ← expectList "native-type" item
+        unless args.size == 4 do throw "malformed native type"
+        let _ ← decodeSpan args[1]!
+        datatypes := datatypes.push {
+          id := ← decodeFunctionId args[0]!
+          native := some (← decodeNativeTarget args[2]! args[3]!)
+          typeParams := #[]
+          variants := #[] }
+      | some (Sexp.sym "native-specfn" _) =>
+        let args ← expectList "native-specfn" item
+        unless args.size == 6 do throw "malformed native spec function"
+        let ret ← expectList "ret" args[5]!
+        unless ret.size == 1 do throw "malformed native return"
+        specFns := specFns.push {
+          id := ← decodeFunctionId args[0]!
+          span := ← decodeSpan args[1]!
+          native := some (← decodeNativeTarget args[2]! args[3]!)
+          typeParams := #[]
+          binders := ← (← expectList "binders" args[4]!).mapM decodeBinder
+          ret := ← decodeTy ret[0]!
+          body := .tt
+          visible := false
+          decreases := #[] }
       | some (Sexp.sym "datatype" _) =>
         datatypes := datatypes.push (← decodeDatatype item)
       | some (Sexp.sym "specfn" _) => specFns := specFns.push (← decodeSpecFn item)
@@ -536,6 +615,17 @@ def decodeDocument (input : String) : Decode Document := do
         refused := refused.push (← decodeRefused item)
       | _ => fail item "expected a `(datatype …)`, `(specfn …)`, `(specfn-opaque …)`, `(function …)`, or `(refused …)` form"
     | other => fail other "expected a `(datatype …)`, `(specfn …)`, `(specfn-opaque …)`, `(function …)`, or `(refused …)` form"
-  return { datatypes, specFns, functions, refused }
+  let ids := datatypes.map (·.id.qualified) ++ specFns.map (·.id.qualified)
+  unless ids.toList.eraseDups.length == ids.size do throw "duplicate/conflicting declaration identity"
+  let hasNative := datatypes.any (·.native.isSome) || specFns.any (·.native.isSome)
+  unless hasNative == bindingsConfig.isSome do throw "native declarations require bindings config"
+  let resolve := resolveNativeExpr specFns
+  functions := functions.map fun f => { f with
+    requires := f.requires.map resolve, body := f.body.map (resolveNativeStmt specFns) }
+  specFns := specFns.map fun f => { f with
+    body := resolve f.body
+    paramRanges := f.paramRanges.map resolve
+    decreases := f.decreases.map resolve }
+  return { datatypes, specFns, functions, refused, bindingsConfig, trusted }
 
 end Vermilion.Ir

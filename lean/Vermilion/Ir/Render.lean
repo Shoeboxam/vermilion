@@ -289,6 +289,8 @@ def renderDatatype (data : DataView) : String := Id.run do
   -- self type appears.
   let self := if params.isEmpty then name
     else s!"({name} {String.intercalate " " params})"
+  if let some target := data.native then
+    return s!"vrml_native_check {target.leanName} : Type\nabbrev {name} := _root_.{target.leanName}\nnoncomputable def {name}_nativeInhabited : Inhabited {name} := inferInstance\nvrml_native_audit {name}_nativeInhabited\n\n"
   let mut out := s!"inductive {name}{explicit} where\n"
   for variant in data.variants do
     out := out ++ s!"  | {leanSegment variant.name}"
@@ -382,7 +384,7 @@ def classicalClosure (specFns : Array SpecFn)
   -- the propagation).
   let mut classical : List String := []
   for specFn in specFns do
-    if specFn.uninterpreted || specFn.body.needsClassical ||
+    if specFn.native.isSome || specFn.uninterpreted || specFn.body.needsClassical ||
         specFn.needsPropDecidable || hasReal specFn.ret ||
         specFn.binders.any (fun binder => hasReal binder.ty) ||
         specFn.body.dataRefs.any realData.contains then
@@ -424,6 +426,10 @@ def renderSpecFn (specFn : SpecFn) (forceClassical : Bool := false) :
   -- their conditionals dependently (`if _h : c then …`) so the equation
   -- compiler sees the branch hypotheses in the termination goals, with
   -- `termination_by` from the Verus-checked decreases measures.
+  if let some target := specFn.native then
+    let signature := String.intercalate " → "
+      (specFn.binders.toList.map (·.ty.render) ++ [specFn.ret.render])
+    return s!"vrml_native_check {target.leanName} : ({signature})\n\n"
   let recursive := specFn.isRecursive
   let propDec := specFn.needsPropDecidable
   let classical := specFn.body.needsClassical || forceClassical || propDec ||
@@ -564,9 +570,20 @@ registration order), then spec-function definitions. Obligations reference
 both by their qualified names; each obligation carries its own
 visibility-derived unfold list. Mutually recursive definitions share a Lean
 `mutual` block. -/
+def nativeImports (datatypes : Array DataView) (specFns : Array SpecFn) : Array String :=
+  ((datatypes.filterMap (·.native) ++ specFns.filterMap (·.native)).map (·.moduleName)).toList.eraseDups.toArray
+
+def nativeHeader (datatypes : Array DataView) (specFns : Array SpecFn) : Array String :=
+  let imports := nativeImports datatypes specFns
+  if imports.isEmpty then #["Vermilion.Obligations"]
+  else #["Vermilion.Obligations", "Vermilion.Native"] ++ imports
+
 def renderSpecsSection (datatypes : Array DataView) (specFns : Array SpecFn) :
     String := Id.run do
-  let mut out := ""
+  let roots := ((datatypes.map (·.id.crateName)) ++ (specFns.map (·.id.crateName))).toList.eraseDups
+  let rootArgs := String.intercalate " " (roots.map (fun root => s!"\"{leanStringLiteral (leanSegment root)}\""))
+  let mut out := if (nativeImports datatypes specFns).isEmpty then ""
+    else s!"vrml_native_guard_environment {rootArgs}\n\n"
   for data in datatypes do
     out := out ++ renderDatatype data
   let classical := classicalClosure specFns datatypes
@@ -657,7 +674,7 @@ def renderModule (datatypes : Array DataView) (specFns : Array SpecFn)
     Except String (String × Array ObligationRecord) := do
   let evidenceObligations ←
     orderEvidenceObligations (collectEvidenceObligations obligations)
-  let mut out := renderHeader #["Vermilion.Obligations"] (specFns.any (·.isRecursive))
+  let mut out := renderHeader (nativeHeader datatypes specFns) (specFns.any (·.isRecursive))
     ++ renderSpecsSection datatypes specFns
   let mut records : Array ObligationRecord := #[]
   unless evidenceObligations.isEmpty do
@@ -741,7 +758,7 @@ imported by the unit modules. `none` when the file defines neither. -/
 def renderSpecsModule (datatypes : Array DataView) (specFns : Array SpecFn) :
     Option String :=
   if datatypes.isEmpty && specFns.isEmpty then none
-  else some (renderHeader #["Vermilion.Obligations"] (specFns.any (·.isRecursive))
+  else some (renderHeader (nativeHeader datatypes specFns) (specFns.any (·.isRecursive))
     ++ renderSpecsSection datatypes specFns)
 
 /-- Render the `Evidence` unit module of the per-function emission mode:
@@ -793,7 +810,7 @@ def renderUnitModules (specFns : Array SpecFn) (stem : String)
       suffix := suffix + 1
     used := used.push segment
     let leanFile := (unitDir / (segment ++ ".lean")).toString
-    let needsSpecs := specsModule.isSome && group.any (·.referencesSpecs)
+    let needsSpecs := specsModule.isSome && (specFns.any (·.native.isSome) || group.any (·.referencesSpecs))
     let imports := #["Vermilion.Obligations"]
       ++ (match specsModule with
           | some module => if needsSpecs then #[module] else #[]

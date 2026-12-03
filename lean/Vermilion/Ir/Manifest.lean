@@ -60,7 +60,10 @@ emitted, and every obligation record carries the unit file it lives in. -/
 def renderManifest (mode : EmissionMode) (rustFile leanFile : String)
     (specs : Option (String × String))
     (functions : Array FunctionRecord) (obligations : Array ObligationRecord)
-    (refused : Array RefusedFunction := #[]) :
+    (refused : Array RefusedFunction := #[])
+    (bindingsConfig : Option (String × String) := none)
+    (nativeModules : Array String := #[])
+    (trusted : Array TrustedContract := #[]) :
     String :=
   let version : Nat := match mode with | .perFile => 1 | .perFunction => 2
   let json := Json.mkObj <| [
@@ -76,6 +79,16 @@ def renderManifest (mode : EmissionMode) (rustFile leanFile : String)
     ("obligations", Json.arr (obligations.map ObligationRecord.toJson))
   ] ++ (if refused.isEmpty then []
         else [("refused", Json.arr (refused.map RefusedFunction.toJson))])
+  let extras := (match bindingsConfig with
+    | some (path, hash) => [("bindings_config", Json.str path), ("bindings_hash", Json.str hash),
+        ("native_modules", Json.arr (nativeModules.map Json.str)),
+        ("native_policy", Json.str "typed-cli-v1")]
+    | none => []) ++ (if trusted.isEmpty then [] else [
+      ("trusted_contracts", Json.arr (trusted.map (fun t => Json.mkObj [
+        ("function", Json.str t.id.qualified), ("rust_span", t.span.toJson)])))])
+  let json := match json with
+    | .obj fields => Json.mkObj (fields.toList ++ extras)
+    | other => other
   json.pretty ++ "\n"
 
 end Vermilion.Ir

@@ -559,6 +559,7 @@ pub struct RefusedView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatatypeView {
     pub id: FunctionId,
+    pub native: Option<NativeTarget>,
     /// Type parameters of a generic datatype (`struct S<T>`), emitted as
     /// `inductive S (T : Type)`.
     pub type_params: Vec<String>,
@@ -580,6 +581,7 @@ pub struct VariantView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecFnView {
     pub id: FunctionId,
+    pub native: Option<NativeTarget>,
     /// Rust span of the `spec fn` definition (for editor navigation from
     /// the emitted Lean `def` back to the source).
     pub span: Span,
@@ -612,4 +614,18 @@ pub struct SpecFnView {
     /// declaration. Reasoning about it is pure congruence — free, since it
     /// is ordinary Lean function application.
     pub uninterpreted: bool,
+}
+
+/// A named native constant and its declaring module; no term syntax.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeTarget {
+    pub module: String,
+    pub lean: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrustedContractView {
+    pub id: FunctionId,
+    pub span: Span,
 }

@@ -545,6 +545,18 @@ witnesses, index case-splits), you prove it interactively in the twin,
 as `examples/m3-quantifiers` demonstrates. See each example's README for the shapes to
 expect in `generated/`.
 
+## Native Lean mathematical specifications
+
+Run `./examples/native-bindings/run.sh` for `Real.log`/`Real.exp` specifications,
+a handwritten Mathlib log-to-exp bridge, and a Rust caller consuming its
+contract. An explicit JSON `--bindings` sidecar assigns bodyless Rust specs
+existing Lean definitions; targets/signatures are checked, not left as opaque
+constants. See [registration, trust and freshness](native-lean-bindings.md).
+Native checks are one-shot CLI-only: imports are rebuilt and proofs rechecked
+after dependency edits; the editor deliberately does not advertise stored
+native results as current verification verdicts. The example is a conditional
+numerical theorem, not a claim that OpenDP's Measurement is already certified.
+
 ## Where to go next
 
 - [DESIGN.md](../DESIGN.md) — the architecture, what is reused from Verus,
